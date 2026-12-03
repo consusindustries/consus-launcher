@@ -187,7 +187,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             if bundled.is_none() {
                 let _ = app.emit(
                     "tool-notice",
-                    json!({ "tool": key(t), "message": "Codex could not list its models, so /model will not show the Consus ones this time." }),
+                    json!({ "tool": key(t), "message": CODEX_NO_LIST }),
                 );
             }
             codex::write_config(&home, models, bundled.as_ref(), target)?;
