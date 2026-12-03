@@ -265,15 +265,31 @@ fn output_within(cmd: &mut Command, limit: Duration) -> Option<String> {
     status.success().then_some(out)
 }
 
+/// Why ChatGPT's model catalog could not be built. It is shown on the tile:
+/// a customer's launcher has no console, so a screenshot of the tile is
+/// what says which step failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogMiss {
+    /// No Codex engine was found in or beside the ChatGPT app.
+    NoEngine,
+    /// The engine did not run, or did not list its models.
+    NoListing,
+    /// None of the engine's models is one the key can use.
+    NoMatch,
+    /// The launcher's own folder could not be written (the engine's empty
+    /// home, or the catalog itself).
+    NotSaved,
+}
+
 /// The ChatGPT app's model catalog, built like Codex CLI's from the Codex
-/// engine inside the app, into the launcher's own folder. Without it the app
-/// shows Consus models as "Custom" and cannot list them. None when the
-/// engine cannot list its models.
-fn chatgpt_catalog(app: &AppHandle, engine: &Path, models: &Value, target: &Target) -> Option<PathBuf> {
-    let dir = app.path().app_config_dir().ok()?;
+/// engine that comes with the app, into the launcher's own folder. Without
+/// it the app lists OpenAI's own models, which the gateway refuses.
+fn chatgpt_catalog(app: &AppHandle, engine: Option<&Path>, models: &Value, target: &Target) -> Result<PathBuf, CatalogMiss> {
+    let engine = engine.ok_or(CatalogMiss::NoEngine)?;
+    let dir = app.path().app_config_dir().map_err(|_| CatalogMiss::NotSaved)?;
     // An empty home of its own, so the listing never reads the user's ~/.codex.
     let probe = dir.join("codex-probe");
-    fs::create_dir_all(&probe).ok()?;
+    fs::create_dir_all(&probe).map_err(|_| CatalogMiss::NotSaved)?;
     let mut cmd = Command::new(engine);
     cmd.args(["debug", "models", "--bundled"]).env("CODEX_HOME", &probe);
     #[cfg(windows)]
@@ -281,21 +297,38 @@ fn chatgpt_catalog(app: &AppHandle, engine: &Path, models: &Value, target: &Targ
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let bundled: Value = serde_json::from_str(&output_within(&mut cmd, Duration::from_secs(20))?).ok()?;
+    let bundled: Value = output_within(&mut cmd, Duration::from_secs(20))
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .ok_or(CatalogMiss::NoListing)?;
     let list = codex::catalog(&bundled, models, target);
     if list.is_empty() {
-        return None;
+        return Err(CatalogMiss::NoMatch);
     }
     let path = dir.join(CHATGPT_CATALOG);
-    let text = serde_json::to_string_pretty(&json!({ "models": list })).ok()?;
-    fs::write(&path, text + "\n").ok()?;
-    Some(path)
+    let text = serde_json::to_string_pretty(&json!({ "models": list })).map_err(|_| CatalogMiss::NotSaved)?;
+    fs::write(&path, text + "\n").map_err(|_| CatalogMiss::NotSaved)?;
+    Ok(path)
 }
 
 const CHATGPT_CATALOG: &str = "chatgpt-models.json";
+
 /// Without a new catalog the app keeps the last one, or with none lists
 /// OpenAI's own models, which the gateway refuses, so the user has to hear.
-const CHATGPT_NO_CATALOG: &str = "ChatGPT could not update its list of Consus models this time. Some models in its picker may not work. Keep the model it opened on.";
+/// It does not say to keep the model the app opened on: with no catalog,
+/// ChatGPT 26.1123 ignores the launcher's start model and opens on one of
+/// OpenAI's (checked on Windows, 2026-12-02).
+fn chatgpt_no_catalog(miss: CatalogMiss) -> String {
+    let why = match miss {
+        CatalogMiss::NoEngine => "its Codex engine was not found",
+        CatalogMiss::NoListing => "its Codex engine did not list its models",
+        CatalogMiss::NoMatch => "none of its models is one your key can use",
+        CatalogMiss::NotSaved => "the launcher could not write to its folder",
+    };
+    format!("ChatGPT could not update its list of Consus models at this time ({why}), so models in its picker may not work. If none do, tell your IT team.")
+}
+
+/// Shown when Codex could not list its models for its catalog.
+const CODEX_NO_LIST: &str = "Codex could not list its models, so /model will not show the Consus ones this time.";
 
 /// Asks the user's login shell where a program is, for at most three
 /// seconds, so an rc file that hangs cannot hang the app.
@@ -849,11 +882,11 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
             let k = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             let helper = helper_path(&app.path().app_config_dir().map_err(|e| e.to_string())?, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
-            let catalog = bundled_codex(&bundle_dir).and_then(|engine| chatgpt_catalog(&app, &engine, models, target));
-            if catalog.is_none() {
-                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": CHATGPT_NO_CATALOG }));
+            let catalog = chatgpt_catalog(&app, bundled_codex(&bundle_dir).as_deref(), models, target);
+            if let Err(miss) = catalog {
+                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
-            chatgpt::write_config(&home, models, target, catalog.as_deref(), &helper)?;
+            chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
             env = Some(("CONSUS_API_KEY", k));
         }
         Tool::Code | Tool::Codex | Tool::Pi | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),

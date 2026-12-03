@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::{
-    chatgpt_catalog, claude_code_policy, helper_path, key, launch_claude_connectors, name, ours, output_within, track, Running, Tool,
-    CHATGPT_NO_CATALOG, CODEX_HELPER_NAME, CODE_HELPER_NAME, HELPER_NAME, PI_HELPER_NAME, PI_ICON,
+    chatgpt_catalog, chatgpt_no_catalog, claude_code_policy, helper_path, key, launch_claude_connectors, name, ours, output_within, track,
+    Running, Tool, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, PI_HELPER_NAME, PI_ICON,
 };
 use crate::models::Target;
 use crate::{chatgpt, claude_code, codex, config, keychain, pi};
@@ -89,19 +89,55 @@ fn chatgpt_exe() -> Option<PathBuf> {
 }
 
 /// The ChatGPT app's Codex engine: its model catalog comes from it, and it
-/// stands in for Codex CLI when that is not installed. Windows refuses to
-/// run it from inside the Store package ("Access is denied"; only the app's
-/// entry point may run from there), so this is the runnable copy the app
-/// keeps in %LOCALAPPDATA%\\OpenAI\\Codex\\bin\\<version>, the newest one.
-/// None until ChatGPT has run once.
+/// stands in for Codex CLI when that is not installed. Since ChatGPT
+/// 26.1123 the engine runs from inside the Store package
+/// (`app\\resources\\codex.exe`) and is no longer copied out. Before that
+/// Windows refused to run it from there ("Access is denied"), and the app
+/// kept a runnable copy in `%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\<version>`.
+/// The package's engine comes first: an updated ChatGPT leaves its old
+/// copies behind, and their model lists are out of date.
 fn chatgpt_codex() -> Option<PathBuf> {
-    let bin = env_dir("LOCALAPPDATA")?.join("OpenAI\\Codex\\bin");
+    let packaged = package_dir("OpenAI.Codex").map(|d| d.join(PACKAGED_CODEX));
+    let copies = env_dir("LOCALAPPDATA").map(|d| d.join("OpenAI\\Codex\\bin"));
+    pick_codex(packaged, copies.as_deref(), starts)
+}
+
+/// The engine inside ChatGPT's Store package, from 26.1123.
+const PACKAGED_CODEX: &str = "app\\resources\\codex.exe";
+
+/// The package's engine when it is there and Windows lets it start, else
+/// the newest copy under `copies`.
+fn pick_codex(packaged: Option<PathBuf>, copies: Option<&Path>, starts: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    packaged.filter(|p| p.is_file() && starts(p)).or_else(|| copies.and_then(newest_copy))
+}
+
+/// The most recently written `<version>\\codex.exe` under `bin`.
+fn newest_copy(bin: &Path) -> Option<PathBuf> {
     std::fs::read_dir(bin)
         .ok()?
         .flatten()
         .map(|e| e.path().join("codex.exe"))
         .filter(|p| p.exists())
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+}
+
+/// Per program: whether it started, and when that was asked.
+static STARTS: LazyLock<Mutex<HashMap<PathBuf, (bool, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether Windows lets this program start (`--version` answers). The tiles
+/// ask on every refresh, so a yes is kept; a no is asked again after a
+/// minute, so one slow first start does not hold the old copy in place.
+/// The package's path carries its version, so an updated ChatGPT is asked
+/// afresh.
+fn starts(program: &Path) -> bool {
+    if let Some((ok, at)) = STARTS.lock().unwrap().get(program).copied() {
+        if ok || at.elapsed() < Duration::from_secs(60) {
+            return ok;
+        }
+    }
+    let ok = output_within(hidden(program).arg("--version"), Duration::from_secs(10)).is_some();
+    STARTS.lock().unwrap().insert(program.to_path_buf(), (ok, Instant::now()));
+    ok
 }
 
 /// A command-line tool, from where its installers put it, else the PATH.
@@ -427,11 +463,11 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
-            let catalog = chatgpt_codex().and_then(|engine| chatgpt_catalog(&app, &engine, models, target));
-            if catalog.is_none() {
-                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": CHATGPT_NO_CATALOG }));
+            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target);
+            if let Err(miss) = catalog {
+                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
-            chatgpt::write_config(&home, models, target, catalog.as_deref(), &helper)?;
+            chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
             // ChatGPT runs only when Windows starts it through its package
             // (since 26.924, started directly it stops with "The process has
             // no package identity"), and that start passes no environment:
@@ -469,8 +505,20 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             let mut list = cli_command(&exe);
             list.args(["debug", "models", "--bundled"]).env("CODEX_HOME", &profile).creation_flags(CREATE_NO_WINDOW);
             let bundled = output_within(&mut list, Duration::from_secs(20)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if bundled.is_none() {
+                // `key` here is the API key; the tool's key is super::key.
+                let _ = app.emit("tool-notice", json!({ "tool": super::key(t), "message": CODEX_NO_LIST }));
+            }
             codex::write_config(&home, models, bundled.as_ref(), target)?;
             let mut c = cli_command(&exe);
+            if exe.ends_with(PACKAGED_CODEX) {
+                // ChatGPT's own engine (26.1123), standing in for Codex CLI:
+                // run outside the app it stops with "this CLI has no complete
+                // local package" unless told to work without the app's
+                // background server. Only this engine gets the switch; a
+                // Codex CLI or an older copy may not know it.
+                c.arg("--no-daemon");
+            }
             scrub(&mut c, |n| super::terminal::CODEX_SCRUB.matches(n));
             c.env("CODEX_HOME", &profile).env("CONSUS_API_KEY", key);
             c
@@ -524,5 +572,62 @@ pub fn terminate(mine: &[Running]) {
         if alive(r.pid) {
             let _ = hidden("taskkill").args(["/PID", &r.pid.to_string(), "/T", "/F"]).output();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::SystemTime;
+
+    /// A file at `p`, written at `at`.
+    fn file(p: &Path, at: SystemTime) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::File::create(p).unwrap().set_modified(at).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("consus-launcher-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn the_engine_in_the_package_wins_over_an_old_copy() {
+        let d = scratch("engine-package");
+        let packaged = d.join("package").join(PACKAGED_CODEX);
+        let bin = d.join("bin");
+        file(&packaged, SystemTime::now());
+        file(&bin.join("old").join("codex.exe"), SystemTime::now());
+        assert_eq!(pick_codex(Some(packaged.clone()), Some(&bin), |_| true), Some(packaged));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_engine_that_will_not_start_falls_back_to_the_newest_copy() {
+        let d = scratch("engine-copy");
+        let packaged = d.join("package").join(PACKAGED_CODEX);
+        let bin = d.join("bin");
+        let now = SystemTime::now();
+        file(&packaged, now);
+        file(&bin.join("older").join("codex.exe"), now - Duration::from_secs(3600));
+        file(&bin.join("newer").join("codex.exe"), now);
+        let newer = bin.join("newer").join("codex.exe");
+        assert_eq!(pick_codex(Some(packaged.clone()), Some(&bin), |_| false), Some(newer.clone()), "ChatGPT before 26.1123");
+        let missing = d.join("gone").join(PACKAGED_CODEX);
+        assert_eq!(pick_codex(Some(missing), Some(&bin), |_| true), Some(newer), "a package without the engine");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_engine_when_there_is_neither() {
+        let d = scratch("engine-none");
+        let packaged = d.join("package").join(PACKAGED_CODEX);
+        assert_eq!(pick_codex(Some(packaged), Some(&d.join("bin")), |_| true), None);
+        assert_eq!(pick_codex(None, None, |_| true), None, "ChatGPT not installed, no LOCALAPPDATA");
+        fs::create_dir_all(d.join("bin").join("empty")).unwrap();
+        assert_eq!(pick_codex(None, Some(&d.join("bin")), |_| true), None, "a version folder with no codex.exe");
+        let _ = fs::remove_dir_all(&d);
     }
 }
