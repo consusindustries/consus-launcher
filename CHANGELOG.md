@@ -2,7 +2,7 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
-## Unreleased
+## v1.8.1 (2026-12-02)
 
 - Windows: ChatGPT lists the Consus models again with ChatGPT 26.1123 and later. That version runs its Codex engine from inside its install folder and no longer copies it to `%LOCALAPPDATA%\OpenAI\Codex\bin`, where the launcher looked for it. On a PC that never had an older ChatGPT, the launcher found no engine, could not build the model list, and ChatGPT showed OpenAI's own models, which the gateway refuses ("missing a compliance level"). The launcher now uses the engine in ChatGPT's install folder, and the old copy only for a ChatGPT before 26.1123. On a PC upgraded from an older ChatGPT, the list was built from the old copy, so it could miss newer models; it now comes from the current one.
 - Codex on Windows without Codex CLI installed, which runs ChatGPT's engine instead, finds that engine the same way. With ChatGPT 26.1123 it also opens again: run outside the app, that engine stopped at once with "this CLI has no complete local package", and the launcher now starts it in the mode that works without the app (`--no-daemon`). When Codex cannot list its models, its tile now says so, as it already did on macOS.
