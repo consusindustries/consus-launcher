@@ -19,7 +19,7 @@ tauri-build = { version = "=2.7.2", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.2", features = ["macos-private-api"] }
-tauri-plugin-opener = "=2.7.2"
+tauri-plugin-opener = "=2.7.3"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 # native-roots trusts the OS store (corporate CAs); system-proxy honors OS proxy settings.
@@ -32,7 +32,7 @@ toml_edit = "=0.25.15"
 base64 = "=0.23.1"
 # Both already in the tree via reqwest's TLS stack; the sign-in's PKCE
 # challenge (sha256) and one-time secret (32 random bytes).
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 getrandom = "=0.4.3"
 
 # Both already in the tree via tauri; the clipboard for VS Code's key
