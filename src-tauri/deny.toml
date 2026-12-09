@@ -1,0 +1,41 @@
+# What `cargo deny check` enforces on every pull request (sources, licenses)
+# and weekly (advisories). See .github/workflows/build.yml.
+
+[graph]
+# The two platforms the launcher ships on, both architectures.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+
+[sources]
+# Every crate comes from crates.io: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[licenses]
+# The licenses in the tree today. A dependency under any other license fails
+# the check, so adding one is a decision a reviewer makes here.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[advisories]
+# Known vulnerabilities and unmaintained crates, from the RustSec database.
+ignore = []

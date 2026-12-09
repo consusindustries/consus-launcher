@@ -7,8 +7,12 @@ name: Release
 # SBOMs, and SHA-256 checksums, for a person to review and publish.
 # On a pull request that touches the release or bundle settings, or when run
 # by hand: the same build as a dry run, with the files kept as workflow
-# artifacts only. Pull requests never see the Apple secrets; a run by hand
+# artifacts only. Pull requests never see the signing secrets; a run by hand
 # does, so signing can be tried before tagging.
+#
+# The signing secrets live in the "release" environment, which only v* tags
+# and main can use and which waits for a Consus maintainer to approve the
+# run. A pull request's dry run uses no environment, so it never waits.
 #
 # Signing and notarization run when the Apple secrets exist and are skipped
 # when they do not, in which case the app is ad-hoc signed. Secrets:
@@ -56,6 +60,7 @@ permissions:
 jobs:
   macos:
     runs-on: macos-latest
+    environment: ${{ github.event_name != 'pull_request' && 'release' || '' }}
     outputs:
       version: ${{ steps.version.outputs.version }}
       notarized: ${{ steps.installers.outputs.notarized }}
@@ -77,6 +82,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
+          package-manager-cache: false
 
       - name: Rust for both Mac architectures
         run: |
@@ -187,15 +193,17 @@ jobs:
           echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
 
       - name: SBOMs and checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           cargo install cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION" --locked
           cargo cyclonedx --manifest-path src-tauri/Cargo.toml --format json
           cp src-tauri/*.cdx.json release/consus-launcher-rust.cdx.json
           npm sbom --sbom-format cyclonedx --omit dev > release/consus-launcher-npm.cdx.json
-          cp policy/launcher-policy.json "release/consus-launcher-policy-${{ steps.version.outputs.version }}.json"
-          cp policy/connector-cases.json "release/consus-launcher-connector-cases-${{ steps.version.outputs.version }}.json"
-          cp policy/model-choice-cases.json "release/consus-launcher-model-choice-cases-${{ steps.version.outputs.version }}.json"
+          cp policy/launcher-policy.json "release/consus-launcher-policy-$VERSION.json"
+          cp policy/connector-cases.json "release/consus-launcher-connector-cases-$VERSION.json"
+          cp policy/model-choice-cases.json "release/consus-launcher-model-choice-cases-$VERSION.json"
           cd release && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -206,6 +214,9 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    environment: ${{ github.event_name != 'pull_request' && 'release' || '' }}
+    outputs:
+      signed: ${{ steps.signed.outputs.signed }}
     env:
       # Whether to sign; says nothing else about the secrets.
       SIGN: ${{ github.event_name != 'pull_request' && secrets.AZURE_CLIENT_ID != '' && 'true' || 'false' }}
@@ -225,6 +236,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
+          package-manager-cache: false
 
       - name: Rust for ${{ matrix.target }}
         shell: bash
@@ -291,6 +303,12 @@ jobs:
             "{0}: {1}, {2}" -f $f.Name, $s.Status, $s.SignerCertificate.Subject
             if ($s.Status -ne 'Valid') { exit 1 }
           }
+
+      # For the draft job, which sees no secrets of its own.
+      - name: Say whether this build is signed
+        id: signed
+        shell: bash
+        run: echo "signed=$SIGN" >> "$GITHUB_OUTPUT"
 
       - name: Collect the installer
         shell: bash
@@ -362,7 +380,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.macos.outputs.version }}
           NOTARIZED: ${{ needs.macos.outputs.notarized }}
-          WINDOWS_SIGNED: ${{ secrets.AZURE_CLIENT_ID != '' && 'true' || 'false' }}
+          WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
         run: |
           # This release's section of CHANGELOG.md, without its heading.
           changes=$(awk -v v="v$VERSION" '/^## /{ if (p) exit; p = ($2 == v); next } p' CHANGELOG.md)

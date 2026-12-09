@@ -653,7 +653,7 @@ mod tests {
     fn a_server_for_a_locked_tool_only_is_not_noticed() {
         let mut r = Record::default();
         let desktop_only = CustomServer { claude_code: None, ..issues(true) };
-        assert!(due(&[desktop_only.clone()], |c| c == Client::Code, &mut r).is_empty(), "its only blob is for a locked tool");
+        assert!(due(std::slice::from_ref(&desktop_only), |c| c == Client::Code, &mut r).is_empty(), "its only blob is for a locked tool");
         let n = due(&[desktop_only], |c| c == Client::Desktop, &mut r);
         assert_eq!(clients(&n), [Client::Desktop]);
     }
@@ -698,10 +698,10 @@ mod tests {
         let mut c = Check::new();
         let s = c.entry(&m365(json!({ "server": "microsoft365", "scope": "Mail.Read" }))).unwrap();
         let mut r = Record::default();
-        let n = due(&[s.clone()], both, &mut r);
+        let n = due(std::slice::from_ref(&s), both, &mut r);
         assert_eq!(clients(&n), [Client::Desktop]);
         assert_eq!(n[0].message, "Your organization added the connector Microsoft 365 (microsoft365).", "never empty brackets");
-        assert!(due(&[s.clone()], both, &mut r).is_empty(), "once");
+        assert!(due(std::slice::from_ref(&s), both, &mut r).is_empty(), "once");
         let mut wider = s;
         wider.claude_desktop.as_mut().unwrap()["scope"] = json!("Mail.Read Files.Read.All");
         assert_eq!(due(&[wider], both, &mut r)[0].message, "Your organization changed the connector Microsoft 365 (microsoft365).");
