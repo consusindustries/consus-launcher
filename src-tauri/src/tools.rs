@@ -1424,6 +1424,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("consus-launcher-helpers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         write_helpers_in(&dir).unwrap();
+        #[cfg(unix)]
         let exe = std::env::current_exe().unwrap();
         for h in HELPERS {
             let path = helper_path(&dir, h);
