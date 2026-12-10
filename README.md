@@ -181,7 +181,7 @@ You need Rust (stable), Node 20, and the Xcode command line tools.
 npm ci
 npm run tauri dev      # run in development
 npm run tauri build    # build the app and a .dmg locally
-cargo test --manifest-path src-tauri/Cargo.toml
+npm run check          # the lint, pin check, and tests CI runs
 ```
 
 `scripts/real-tools-test.sh` also runs the opt-in tests against the real Claude Code installed on this Mac and on a Windows VM (Parallels), on demand rather than in CI; its header says what it needs and when to run it.
@@ -198,13 +198,14 @@ Release builds are made only in GitHub Actions ([`release.yml`](.github/workflow
 - `consus-launcher-connector-cases-<version>.json` and `consus-launcher-model-choice-cases-<version>.json`: the test cases the gateway, the Consus portal and the launcher share for custom connectors and the model order
 - `SHA256SUMS.txt`
 
-Signing and notarization run in that same workflow once the Apple secrets are set; the secret names are listed at the top of `release.yml`. Run the workflow by hand (Actions, Release, Run workflow) to try signing before tagging.
+Signing and notarization run in that same workflow. The signing secrets live in the repository's `release` environment, which only version tags and `main` can use and which waits for a Consus maintainer to approve each run; the secret names are listed at the top of `release.yml`. Run the workflow by hand (Actions, Release, Run workflow) to try signing before tagging.
 
 To cut a release:
 
 1. Set the new version with `npm version --no-git-tag-version <version>` (updates `package.json` and `package-lock.json`), then in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `launcher` in `policy/launcher-policy.json`. Commit it with the updated `Cargo.lock`. The workflow refuses to build if any of the five differ.
-2. Tag the commit `v<version>` and push the tag.
-3. The workflow drafts a GitHub Release with the files above. Review it, then publish.
+2. Tag the commit `v<version>` and push the tag. Only maintainers can push version tags.
+3. Approve the run when GitHub asks (Actions, the Release run, Review deployments).
+4. The workflow drafts a GitHub Release with the files above. Review it, then publish.
 
 ## License
 

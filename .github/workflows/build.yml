@@ -1,16 +1,23 @@
 name: Build
 
+# Every pull request, from Consus or from a fork, must pass `build` on both
+# systems and `checks` before it can merge. Nothing here sees a secret.
+# `npm run check` runs the same lint, pin check, and tests on your machine.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  # Mondays: known vulnerabilities in the dependencies (the advisories job).
+  schedule:
+    - cron: "0 14 * * 1"
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +33,11 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      # rustup is already on the runner; the same way release.yml gets Rust.
+      - name: Rust (stable) with Clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -38,8 +49,69 @@ jobs:
       - name: Typecheck and build frontend
         run: npm run build
 
+      # --locked: fail when Cargo.lock does not match Cargo.toml, so what is
+      # built is what was reviewed.
       - name: Build Tauri app (unsigned)
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
 
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+  # Supply-chain checks. They read files and never build or run the code.
+  checks:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Every dependency is pinned to an exact version
+        run: node scripts/check-pins.mjs
+
+      # A new dependency with a known vulnerability, moderate or worse.
+      - name: Dependency review
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+      # Crates come from crates.io only, under the licenses src-tauri/deny.toml allows.
+      - name: Crate sources and licenses
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check sources licenses
+
+      # The workflows themselves: unpinned actions, leaked secrets, unsafe triggers.
+      - name: Workflow security lint
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          # The zizmor release itself is pinned too, not "latest".
+          version: 1.33.1
+          min-severity: low
+
+  # Not a pull request gate: a vulnerability published today is not the fault
+  # of the pull request open today. Dependabot opens the fix.
+  advisories:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Known vulnerabilities in the crates
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check advisories

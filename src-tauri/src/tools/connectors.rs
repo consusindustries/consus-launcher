@@ -472,7 +472,7 @@ mod tests {
         let nodejs = home.join("nodejs");
         fs::create_dir_all(&nodejs).unwrap();
         fs::write(nodejs.join("node.exe"), "").unwrap();
-        let (node, cli) = node_and_script(&npm.join("claude.cmd"), &[nodejs.clone()]).unwrap();
+        let (node, cli) = node_and_script(&npm.join("claude.cmd"), std::slice::from_ref(&nodejs)).unwrap();
         assert_eq!((node, cli), (nodejs.join("node.exe"), script.join("cli.js")));
         fs::write(npm.join("node.exe"), "").unwrap();
         assert_eq!(node_and_script(&npm.join("claude.cmd"), &[nodejs]).unwrap().0, npm.join("node.exe"), "beside the .cmd first");

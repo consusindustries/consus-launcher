@@ -48,9 +48,11 @@ fn present(p: &Path) -> bool {
     p.symlink_metadata().is_ok()
 }
 
-/// Per Store package: its install folder, or None and when that was checked.
-static PACKAGES: LazyLock<Mutex<HashMap<&'static str, (Option<PathBuf>, Instant)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A Store package's install folder, or None, and when that was checked.
+type Lookup = (Option<PathBuf>, Instant);
+
+/// The last lookup for each Store package.
+static PACKAGES: LazyLock<Mutex<HashMap<&'static str, Lookup>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A Store package's install folder, asked of PowerShell (about a second),
 /// remembered; "not installed" is asked again after a minute.

@@ -108,7 +108,7 @@ fn custom_models(helper: &Path, list: &[(String, models::Detail)], t: &Target) -
         .map(|(id, d)| {
             let (provider, base_url) = provider(id, t);
             json!({
-                "id": model_id(&id),
+                "id": model_id(id),
                 "model": id,
                 "displayName": format!("{} ({tag})", d.name),
                 "provider": provider,

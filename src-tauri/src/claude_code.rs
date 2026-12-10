@@ -637,7 +637,7 @@ mod tests {
 
         // No state file yet (Claude Code never ran in the profile).
         assert!(steps(&[]).is_empty(), "nothing held, nothing wanted: no run");
-        assert_eq!(steps(&wanted), [add.clone()]);
+        assert_eq!(steps(&wanted), vec![add.clone()]);
 
         fs::create_dir_all(profile_dir(&home)).unwrap();
         let state = |servers: Value| {
@@ -645,7 +645,7 @@ mod tests {
         };
         state(json!({ "slack": entry, "theirs": { "type": "stdio", "command": "x" } }));
         assert!(steps(&wanted).is_empty(), "already as wanted: no run");
-        assert_eq!(steps(&[]), [remove.clone()], "turned off, or the lock: removed; theirs is never named");
+        assert_eq!(steps(&[]), vec![remove.clone()], "turned off, or the lock: removed; theirs is never named");
 
         let other = connector_servers(&Target { connectors: vec![crate::models::slack("7654321.1234567")], ..Target::default() });
         assert_eq!(steps(&other).len(), 2);
