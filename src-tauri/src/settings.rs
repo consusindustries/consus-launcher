@@ -69,7 +69,9 @@ const TOOL_IDS: [(&str, &str); 9] = [
 /// with their own identity, which an admin should choose to allow, and VS
 /// Code takes the key by a paste, which an admin should choose too. The
 /// portal's default (`fromDocument(null)`) leaves out the same tools.
-const DEFAULT_OFF: [&str; 2] = ["factory", "vscode"];
+/// OpenCode and Cline take the key in their environment and cannot keep it
+/// from the commands their agent runs, so an admin should choose those too.
+const DEFAULT_OFF: [&str; 4] = ["factory", "vscode", "opencode", "cline"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {

@@ -1383,7 +1383,7 @@ mod tests {
             assert!(no_models(tool, &none, &t).is_some_and(|m| m.contains("ITAR")), "{}", key(tool));
         }
         assert_eq!(no_models(Tool::Pi, &none, &t).as_deref(), Some("No ITAR models for Pi are available to this key."));
-        assert!(turned_off(&allowing(None)) == [Tool::Factory, Tool::VsCode], "greyed tools keep their settings; Factory and VS Code are opt-in");
+        assert!(turned_off(&allowing(None)) == [Tool::OpenCode, Tool::Cline, Tool::Factory, Tool::VsCode], "greyed tools keep their settings; OpenCode, Cline, Factory and VS Code are opt-in");
         let claude = json!([{ "id": "consus/claude-opus-5:itar" }]);
         assert_eq!(no_models(Tool::Desktop, &claude, &t), None);
         assert!(no_models(Tool::ChatGpt, &claude, &t).is_some(), "a Claude model is no use to ChatGPT");
@@ -1398,7 +1398,7 @@ mod tests {
 
     #[test]
     fn only_the_tools_left_out_are_turned_off() {
-        assert!(turned_off(&allowing(None)) == [Tool::Factory, Tool::VsCode], "with no list, every tool but the opt-in ones");
+        assert!(turned_off(&allowing(None)) == [Tool::OpenCode, Tool::Cline, Tool::Factory, Tool::VsCode], "with no list, every tool but the opt-in ones");
         assert!(turned_off(&allowing(Some(TOOLS.map(key).to_vec()))).is_empty());
         let off: Vec<&str> = turned_off(&allowing(Some(vec!["code", "codex"]))).into_iter().map(key).collect();
         assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "cline", "factory", "vscode"]);
