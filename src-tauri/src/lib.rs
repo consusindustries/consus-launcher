@@ -1,5 +1,6 @@
 mod chatgpt;
 mod claude_code;
+mod cline;
 mod clipboard;
 mod codex;
 mod config;
@@ -7,6 +8,7 @@ mod custom;
 mod factory;
 mod keychain;
 mod models;
+mod opencode;
 mod pi;
 mod policy;
 mod portal;

@@ -53,12 +53,14 @@ use crate::models::{valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_
 pub const DOMAIN: &str = "io.consus.launcher";
 
 /// The portal's tool ids, and the launcher's key for each.
-const TOOL_IDS: [(&str, &str); 7] = [
+const TOOL_IDS: [(&str, &str); 9] = [
     ("claude-desktop", "desktop"),
     ("chatgpt-desktop", "chatgpt"),
     ("claude-code", "code"),
     ("codex-cli", "codex"),
     ("pi", "pi"),
+    ("opencode", "opencode"),
+    ("cline", "cline"),
     ("factory", "factory"),
     ("vscode", "vscode"),
 ];

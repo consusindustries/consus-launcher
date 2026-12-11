@@ -292,6 +292,53 @@
         "lock": "Pi offers no lock; a container or the network edge"
       }
     },
+    "opencode": {
+      "name": "OpenCode",
+      "file": "opencode.json in the launcher's own config folder (OPENCODE_CONFIG_DIR), plus the environment of the OpenCode process; the lock is OpenCode's machine-wide managed config, which users cannot override: when it exists the launcher writes nothing for OpenCode.",
+      "settings": {
+        "enabled_providers": [
+          "consus"
+        ],
+        "share": "disabled",
+        "autoupdate": false
+      },
+      "env": {
+        "OPENCODE_DISABLE_FREE_MODELS": "1"
+      },
+      "lock": {
+        "kind": "managed-config",
+        "paths": {
+          "mac": "/Library/Application Support/opencode/opencode.json",
+          "win": "C:\\ProgramData\\opencode\\opencode.json"
+        },
+        "note": "Settings in it cannot be overridden by user or project config. The portal's renders the key as {file:~/.consus/api_key}; the launcher still supplies CONSUS_API_KEY in the environment."
+      },
+      "readme": {
+        "telemetry": "Off: session sharing, auto-update, OpenCode's free models",
+        "web_search": "Only with an Exa key, which the launcher removes from its environment",
+        "web_fetch": "Not restricted",
+        "shell": "Not restricted: OpenCode has no sandbox",
+        "leaves_machine": "The provider package from npm, if this OpenCode does not bundle it",
+        "lock": "Managed `opencode.json` from the portal"
+      }
+    },
+    "cline": {
+      "name": "Cline CLI",
+      "file": "providers.json in the launcher's own Cline folder (CLINE_DIR), without the key, which Cline reads from OPENAI_API_KEY in its environment; plus that environment. Cline offers no lock.",
+      "env": {
+        "CLINE_TELEMETRY_DISABLED": "1",
+        "CLINE_NO_AUTO_UPDATE": "1"
+      },
+      "lock": null,
+      "readme": {
+        "telemetry": "Off: telemetry, auto-update",
+        "web_search": "Not set by the launcher",
+        "web_fetch": "Not restricted",
+        "shell": "Not restricted: Cline has no sandbox",
+        "leaves_machine": "Nothing the launcher knows of",
+        "lock": "Cline offers no lock; a container or the network edge"
+      }
+    },
     "factory": {
       "name": "Factory",
       "file": "settings.json in the launcher's own Factory home (FACTORY_HOME_OVERRIDE), plus an org-level file the launcher names in FACTORY_ORG_MANAGED_SETTINGS_LOCAL_PATH that carries lock_only.required, the web-access sandbox, and the default models; the lock is Factory's machine-wide settings.json, which carries settings, the models, the default models and lock_only.required. macOS only.",

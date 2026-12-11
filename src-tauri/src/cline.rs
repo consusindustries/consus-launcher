@@ -1,0 +1,359 @@
+// Cline CLI: an isolated folder at ~/.cline-consus-gateway, set through
+// CLINE_DIR, so the user's own ~/.cline is never touched. Cline's data
+// folder is then <CLINE_DIR>/data, and its provider settings
+// <data>/settings/providers.json.
+//
+// Docs checked: the Consus integration guide for Cline (the gateway takes
+//   the key as a Bearer token, so the plain OpenAI-compatible apiKey works
+//   and no x-api-key header is needed); Cline's docs/cli/cli-reference.mdx
+//   (`cline auth`, CLINE_DIR, CLINE_DATA_DIR) and
+//   docs/enterprise-solutions/monitoring/telemetry.mdx
+//   (CLINE_TELEMETRY_DISABLED), 2026-12-11.
+//
+// The providers.json shape and the rules for touching it are copied from
+// Rapid-MLX's Cline adapter (rapid_mlx/launch/cline.py, Apache-2.0,
+// https://github.com/raullenchai/Rapid-MLX): it is exactly what
+// `cline auth -p openai -b <url> -k <key> -m <model>` writes; Cline treats a
+// file that fails its schema as empty and overwrites it on its next save, so
+// the launcher refuses to modify one it cannot parse or validate, keeps the
+// shape strict (version 1, an ISO updatedAt in UTC with Z), keeps the
+// entry's other fields, and keeps every other provider.
+// Ollama's `ollama launch cline` (cmd/launch/cline.go, MIT,
+// https://github.com/ollama/ollama) writes the same entry and likewise
+// deletes a saved apiKey from it; Rapid-MLX's stricter validation is the
+// one kept here.
+//
+// The key is not on disk. Finding: the openai-compatible provider falls back
+// to an environment variable when settings carry no apiKey. Cline's SDK
+// declares it with apiKeyEnv: ["OPENAI_API_KEY"]
+// (sdk/packages/llms/src/providers/builtins.ts:819); the registry carries
+// that into the provider's config when none is set
+// (sdk/packages/llms/src/providers/registry.ts:310); the handler resolves
+// the key with resolveApiKey (vendors/openai-compatible.ts:234), which reads
+// apiKey, then a resolver, then each apiKeyEnv variable
+// (sdk/packages/llms/src/providers/http.ts:27); and the CLI counts an
+// environment key as configured (apps/cli/src/tui/utils/provider-configured.ts:50).
+// So providers.json is written without apiKey (and a stale one in the
+// launcher's own folder is removed, since a saved key wins over the
+// environment), and the Terminal script fetches the key from the keychain
+// helper into OPENAI_API_KEY in Cline's environment only, as Codex's does
+// with CONSUS_API_KEY. Unlike Codex, Cline has no shell environment policy:
+// commands the agent runs inherit OPENAI_API_KEY.
+//
+// Connectors (later): Cline's MCP servers live in a separate file,
+// <data>/settings/cline_mcp_settings.json (override with
+// CLINE_MCP_SETTINGS_PATH); a connector writer would own entries there,
+// beside this module's providers.json, through the same profile folder.
+
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::models::{self, Target};
+use crate::pi::{by_maker, write_object};
+
+pub const PROFILE_DIR: &str = ".cline-consus-gateway";
+/// The OpenAI-compatible provider's id in Cline's SDK (`cline auth -p openai`
+/// stores it under this id).
+const PROVIDER: &str = "openai-compatible";
+const TOKEN_SOURCES: [&str; 3] = ["manual", "oauth", "migration"];
+
+pub fn profile_dir(home: &Path) -> PathBuf {
+    home.join(PROFILE_DIR)
+}
+
+fn settings_dir(home: &Path) -> PathBuf {
+    profile_dir(home).join("data").join("settings")
+}
+
+fn providers_path(home: &Path) -> PathBuf {
+    settings_dir(home).join("providers.json")
+}
+
+fn no_models_message(t: &Target) -> String {
+    format!("No {} models for Cline are available to this key.", t.tag())
+}
+
+/// Why Cline cannot be set up with this key, if it cannot.
+pub fn no_models(models_json: &Value, t: &Target) -> Option<String> {
+    models::at_level(models_json, t).is_empty().then(|| no_models_message(t))
+}
+
+/// zod's `z.string().datetime()` default: UTC with a Z, optional fraction.
+fn iso_utc(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+    let shape = b.len() >= 20
+        && digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16] == b':'
+        && digits(17..19)
+        && b[b.len() - 1] == b'Z';
+    shape && (b.len() == 20 || (b[19] == b'.' && b.len() > 21 && digits(20..b.len() - 1)))
+}
+
+/// The structural part of Cline's stored provider settings schema that a
+/// rewrite carries forward (Rapid-MLX's is_valid_providers_file).
+fn valid(doc: &Map<String, Value>) -> bool {
+    if doc.get("version").and_then(Value::as_u64) != Some(1) || !doc["version"].is_u64() {
+        return false;
+    }
+    if doc.get("lastUsedProvider").is_some_and(|v| v.as_str().is_none_or(str::is_empty)) {
+        return false;
+    }
+    if ["modes", "repairs"].iter().any(|k| doc.get(*k).is_some_and(|v| !v.is_object())) {
+        return false;
+    }
+    let Some(providers) = doc.get("providers").and_then(Value::as_object) else {
+        return false;
+    };
+    providers.values().all(|e| {
+        e.get("settings").and_then(|s| s.get("provider")).is_some_and(Value::is_string)
+            && e.get("updatedAt").and_then(Value::as_str).is_some_and(iso_utc)
+            && e.get("tokenSource").is_none_or(|s| s.as_str().is_some_and(|s| TOKEN_SOURCES.contains(&s)))
+    })
+}
+
+/// providers.json, or an empty object when it is missing or blank. An error
+/// for anything Cline's schema would reject, so a file the launcher does not
+/// understand is never rewritten (and so wiped).
+fn read_providers(path: &Path) -> Result<Map<String, Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let refuse = || format!("{} is not a Cline providers file (version 1) the launcher understands, so it was left as it is.", path.display());
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(o)) if valid(&o) => Ok(o),
+        _ => Err(refuse()),
+    }
+}
+
+/// Now, as Cline writes it: 2026-10-06T18:08:54.038Z.
+fn now_iso() -> String {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    iso_at(d.as_secs(), d.subsec_millis())
+}
+
+/// Seconds since the epoch as an ISO time in UTC (Howard Hinnant's
+/// civil_from_days).
+fn iso_at(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), String> {
+    let own = by_maker(models_json, t);
+    if own.is_empty() {
+        return Err(no_models_message(t));
+    }
+    let list = models::ordered(own, t.models.as_ref());
+    let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
+    let named = models::named(&list, t.models.as_ref()).map(|(id, _)| id.clone());
+
+    let path = providers_path(home);
+    let mut doc = read_providers(&path)?;
+    if doc.is_empty() {
+        // A new file follows Cline's own key order.
+        doc.insert("version".into(), json!(1));
+        doc.insert("lastUsedProvider".into(), json!(PROVIDER));
+        doc.insert("modes".into(), json!({}));
+        doc.insert("providers".into(), json!({}));
+    }
+    doc.entry("modes").or_insert_with(|| json!({}));
+    let providers = doc["providers"].as_object_mut().expect("checked by valid()");
+    let mut entry = providers.remove(PROVIDER).and_then(|e| e.as_object().cloned()).unwrap_or_default();
+    let mut settings = entry.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
+
+    // The org's named default replaces the person's pick; with none, a pick
+    // of theirs that is still a Consus model stays. Else Pi's rule.
+    let kept = settings.get("model").and_then(Value::as_str).filter(|m| named.is_none() && ids.iter().any(|i| i == m)).map(String::from);
+    let model = kept
+        .or(named)
+        .or_else(|| models::start(&list, t.models.as_ref()).map(|(id, _)| id.clone()))
+        .or_else(|| models::claude_models(models_json, t).into_iter().map(|m| m.id).find(|id| ids.contains(id)))
+        .or_else(|| crate::chatgpt::select_model(models_json, t).filter(|id| ids.contains(id)))
+        .unwrap_or_else(|| ids[0].clone());
+
+    settings.insert("provider".into(), json!(PROVIDER));
+    settings.insert("model".into(), json!(model));
+    settings.insert("baseUrl".into(), json!(t.v1()));
+    // A saved key wins over OPENAI_API_KEY; the key lives in the keychain.
+    settings.remove("apiKey");
+    let token_source = entry.get("tokenSource").cloned().unwrap_or_else(|| json!("manual"));
+    entry.insert("settings".into(), Value::Object(settings));
+    entry.insert("updatedAt".into(), json!(now_iso()));
+    entry.insert("tokenSource".into(), token_source);
+    providers.insert(PROVIDER.into(), Value::Object(entry));
+    doc.insert("lastUsedProvider".into(), json!(PROVIDER));
+
+    fs::create_dir_all(settings_dir(home)).map_err(|e| e.to_string())?;
+    write_object(&path, doc)
+}
+
+/// Removes the launcher's provider entry (and lastUsedProvider when it names
+/// it); leaves every other provider and the profile folder with its sessions.
+pub fn remove_config(home: &Path) -> Result<(), String> {
+    let path = providers_path(home);
+    let mut doc = read_providers(&path)?;
+    let removed = doc.get_mut("providers").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
+    if !removed {
+        return Ok(());
+    }
+    if doc.get("lastUsedProvider").and_then(Value::as_str) == Some(PROVIDER) {
+        doc.remove("lastUsedProvider");
+    }
+    write_object(&path, doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODELS: &str = r#"[
+        { "id": "consus/claude-opus-5:itar" },
+        { "id": "consus/claude-opus-5-5:itar" },
+        { "id": "consus/gpt-5.4:itar" },
+        { "id": "consus/gemini-3-flash:il4" }
+    ]"#;
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("consus-launcher-cline-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn read(p: &Path) -> Value {
+        serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn writes_what_cline_auth_writes_without_the_key() {
+        let home = temp_home("write");
+        write_config(&home, &serde_json::from_str(MODELS).unwrap(), &Target::default()).unwrap();
+        let doc = read(&providers_path(&home));
+        assert_eq!(doc["version"], 1);
+        assert_eq!(doc["lastUsedProvider"], "openai-compatible");
+        assert_eq!(doc["modes"], json!({}));
+        let e = &doc["providers"]["openai-compatible"];
+        assert_eq!(e["settings"], json!({ "provider": "openai-compatible", "model": "claude-opus-5-5:itar", "baseUrl": "https://api.consus.io/v1" }));
+        assert_eq!(e["tokenSource"], "manual");
+        assert!(iso_utc(e["updatedAt"].as_str().unwrap()));
+        assert!(!fs::read_to_string(providers_path(&home)).unwrap().contains("apiKey"), "no key on disk");
+        assert!(valid(doc.as_object().unwrap()), "what the launcher writes passes Cline's schema");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn keeps_other_providers_and_the_users_model_pick_and_drops_a_saved_key() {
+        let home = temp_home("merge");
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        fs::write(
+            providers_path(&home),
+            r#"{ "version": 1, "lastUsedProvider": "anthropic", "modes": { "plan": {} }, "providers": {
+                "anthropic": { "settings": { "provider": "anthropic", "model": "x" }, "updatedAt": "2026-10-06T18:08:54.038Z", "tokenSource": "manual" },
+                "openai-compatible": { "settings": { "provider": "openai-compatible", "apiKey": "old", "model": "gpt-5.4:itar", "headers": { "a": "b" } },
+                    "updatedAt": "2026-10-06T18:08:54Z", "tokenSource": "migration", "extra": 1 } } }"#,
+        )
+        .unwrap();
+        write_config(&home, &serde_json::from_str(MODELS).unwrap(), &Target::default()).unwrap();
+        let doc = read(&providers_path(&home));
+        assert_eq!(doc["providers"]["anthropic"]["settings"]["model"], "x");
+        assert_eq!(doc["modes"], json!({ "plan": {} }));
+        let e = &doc["providers"]["openai-compatible"];
+        assert_eq!(e["settings"]["model"], "gpt-5.4:itar", "the person's pick stays");
+        assert_eq!(e["settings"]["headers"], json!({ "a": "b" }));
+        assert!(e["settings"].get("apiKey").is_none(), "a saved key would win over the environment");
+        assert_eq!((e["tokenSource"].as_str(), e["extra"].as_i64()), (Some("migration"), Some(1)));
+        assert_eq!(doc["lastUsedProvider"], "openai-compatible");
+
+        remove_config(&home).unwrap();
+        let doc = read(&providers_path(&home));
+        assert!(doc["providers"].get("openai-compatible").is_none());
+        assert_eq!(doc["providers"]["anthropic"]["settings"]["model"], "x");
+        assert!(doc.get("lastUsedProvider").is_none());
+        assert!(valid(doc.as_object().unwrap()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_file_clines_schema_would_reject_changes_nothing() {
+        let home = temp_home("unreadable");
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        for bad in [
+            &b"{ \"version\": 1, \"providers\": {} \xff"[..],
+            br#"{ "version": 2, "providers": {} }"#,
+            br#"{ "version": 1, "providers": { "x": { "settings": { "provider": "x" }, "updatedAt": "2026-10-06 18:08:54" } } }"#,
+            br#"{ "version": 1, "providers": { "x": { "settings": { "provider": "x" }, "updatedAt": "2026-10-06T18:08:54Z", "tokenSource": "env" } } }"#,
+            br#"[]"#,
+        ] {
+            fs::write(providers_path(&home), bad).unwrap();
+            assert!(write_config(&home, &serde_json::from_str(MODELS).unwrap(), &Target::default()).is_err());
+            assert!(remove_config(&home).is_err());
+            assert_eq!(fs::read(providers_path(&home)).unwrap(), bad);
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn no_models_is_an_error() {
+        let home = temp_home("empty");
+        let err = write_config(&home, &json!([{ "id": "consus/gemini-3-flash:il4" }]), &Target::default()).unwrap_err();
+        assert!(err.contains("No ITAR models for Cline"), "{err}");
+        assert!(!providers_path(&home).exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn follows_the_target_level_endpoint_and_named_default() {
+        let home = temp_home("target");
+        let t = Target {
+            endpoint: "https://ai-proxy.acme.example".into(),
+            level: "fedramp-high".into(),
+            models: Some(models::order(&["gpt-5.4", "claude-opus-5-5"], Some("gpt-5.4"))),
+            ..Target::default()
+        };
+        let models = json!([
+            { "id": "consus/claude-opus-5-5:fedramp-high" },
+            { "id": "consus/gpt-5.4:fedramp-high" },
+            { "id": "consus/claude-opus-5-5:itar" }
+        ]);
+        write_config(&home, &models, &t).unwrap();
+        let s = &read(&providers_path(&home))["providers"]["openai-compatible"]["settings"];
+        assert_eq!(s["baseUrl"], "https://ai-proxy.acme.example/v1");
+        assert_eq!(s["model"], "gpt-5.4:fedramp-high");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn times_are_what_cline_writes() {
+        assert_eq!(iso_at(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_at(1_791_310_134, 38), "2026-10-06T18:08:54.038Z");
+        assert_eq!(iso_at(951_782_400, 5), "2000-02-29T00:00:00.005Z");
+        assert!(iso_utc("2026-10-06T18:08:54Z") && iso_utc("2026-10-06T18:08:54.038Z"));
+        assert!(!iso_utc("2026-10-06T18:08:54.Z") && !iso_utc("2026-10-06T18:08:54+00:00"));
+    }
+}

@@ -238,7 +238,25 @@ impl Policy {
 
     /// Pi's environment, sorted by name (the order has no meaning).
     pub fn pi_env(&self) -> Vec<(String, String)> {
-        self.tool("pi").env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        self.env_of("pi")
+    }
+
+    /// OpenCode's static top-level keys (the launcher adds the provider and
+    /// the models).
+    pub fn opencode_static(&self) -> Map<String, Value> {
+        self.tool("opencode").settings.clone()
+    }
+
+    /// The environment of a terminal tool that has one (Pi, OpenCode, Cline),
+    /// sorted by name (the order has no meaning).
+    pub fn env_of(&self, id: &str) -> Vec<(String, String)> {
+        self.tool(id).env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// OpenCode's machine-wide managed config, the lock, for this platform.
+    pub fn opencode_lock_path(&self) -> &str {
+        let paths = self.tool("opencode").lock.as_ref().and_then(|l| l.paths.as_ref()).expect("opencode has lock paths");
+        paths.get(if cfg!(windows) { "win" } else { "mac" }).expect("opencode has a lock path per platform")
     }
 
     /// Factory's static user-level keys.
@@ -429,7 +447,7 @@ mod tests {
         assert_eq!(p.schema, 1);
         assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "bump policy.launcher with the version");
         let ids: Vec<&str> = p.tools.keys().map(String::as_str).collect();
-        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "codex-cli", "factory", "pi", "vscode"]);
+        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "opencode", "pi", "vscode"]);
         for (id, t) in &p.tools {
             assert!(!t.name.is_empty(), "{id} has a name");
             if let Some(base) = &t.extends {
@@ -540,7 +558,7 @@ mod tests {
         let mut out = String::from(
             "| | Inference | Vendor telemetry and updates | Web search | Web fetch, off / on | Agent shell network, off / on | What still leaves the machine | Lock it for the user |\n|---|---|---|---|---|---|---|---|\n",
         );
-        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "factory", "vscode"] {
+        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "cline", "factory", "vscode"] {
             let t = p.tool(id);
             let r = &t.readme;
             out.push_str(&format!(
@@ -714,6 +732,11 @@ mod tests {
         assert_eq!(deny_on, ["WebSearch"]);
         assert!(!p.codex_network_access(false) && p.codex_network_access(true));
         assert_eq!(p.pi_env(), [("PI_SKIP_VERSION_CHECK".to_string(), "1".to_string()), ("PI_TELEMETRY".to_string(), "0".to_string())], "sorted by name");
+        assert_eq!(p.env_of("cline"), [("CLINE_NO_AUTO_UPDATE".to_string(), "1".to_string()), ("CLINE_TELEMETRY_DISABLED".to_string(), "1".to_string())]);
+        assert_eq!(p.env_of("opencode"), [("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string())]);
+        assert_eq!(p.opencode_static()["enabled_providers"], serde_json::json!(["consus"]));
+        assert_eq!(p.opencode_static()["share"], "disabled");
+        assert!(p.opencode_lock_path().ends_with("opencode.json"));
         assert_eq!(leaf_paths(&serde_json::json!({ "a": { "b": 1, "c": {} }, "d": [] })), ["a.b", "a.c", "d"]);
     }
 

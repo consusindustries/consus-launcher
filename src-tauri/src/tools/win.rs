@@ -23,10 +23,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::{
     chatgpt_catalog, chatgpt_no_catalog, claude_code_policy, helper_path, key, launch_claude_connectors, name, ours, output_within, track,
-    Running, Tool, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, PI_HELPER_NAME, PI_ICON,
+    Running, Tool, CLINE_ICON, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, OPENCODE_ICON, PI_HELPER_NAME, PI_ICON,
 };
 use crate::models::Target;
-use crate::{chatgpt, claude_code, codex, config, keychain, pi};
+use crate::{chatgpt, claude_code, cline, codex, config, keychain, opencode, pi};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -165,6 +165,8 @@ fn terminal_cli(t: Tool) -> Option<PathBuf> {
         Tool::Code => cli("claude"),
         Tool::Codex => cli("codex").or_else(chatgpt_codex),
         Tool::Pi => cli("pi"),
+        Tool::OpenCode => cli("opencode"),
+        Tool::Cline => cli("cline"),
         Tool::Desktop | Tool::ChatGpt | Tool::Factory | Tool::VsCode => None,
     }
 }
@@ -216,6 +218,8 @@ fn icon(t: Tool) -> Option<String> {
         Tool::Code | Tool::Codex => png("Microsoft.WindowsTerminal", "Square44x44Logo.targetsize-256.png")
             .map(|b| format!("data:image/png;base64,{}", b64(&b))),
         Tool::Pi => Some(format!("data:image/svg+xml;base64,{}", b64(PI_ICON.as_bytes()))),
+        Tool::OpenCode => Some(format!("data:image/svg+xml;base64,{}", b64(OPENCODE_ICON.as_bytes()))),
+        Tool::Cline => Some(format!("data:image/svg+xml;base64,{}", b64(CLINE_ICON.as_bytes()))),
         // VS Code's comes from its own install (tools/vscode.rs).
         Tool::Factory | Tool::VsCode => None,
     };
@@ -243,7 +247,7 @@ pub fn status(t: Tool) -> (bool, Option<String>) {
     let installed = match t {
         Tool::Desktop => claude_desktop_exe().is_some(),
         Tool::ChatGpt => chatgpt_exe().is_some(),
-        Tool::Code | Tool::Codex | Tool::Pi => terminal_cli(t).is_some(),
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline => terminal_cli(t).is_some(),
         // macOS only until its Windows release; tools.rs never offers it here.
         Tool::Factory => false,
         // Found by tools/vscode.rs; detect_tools never asks here.
@@ -434,7 +438,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     }
     let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let work = claude_code::work_dir(&home);
-    let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi);
+    let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline);
     let mut cmd = match t {
         Tool::Factory => return Err("Factory is not available on Windows yet.".into()),
         Tool::VsCode => return Err("VS Code is opened by tools/vscode.rs.".into()),
@@ -534,6 +538,32 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             scrub(&mut c, |n| super::terminal::PI_SCRUB.matches(n));
             c.env("PI_CODING_AGENT_DIR", pi::profile_dir(&home));
             for (k, v) in crate::policy::policy().pi_env() {
+                c.env(k, v);
+            }
+            c
+        }
+        // As Codex: the key from the keychain into the tool's environment.
+        Tool::OpenCode => {
+            let exe = terminal_cli(t).ok_or("OpenCode is not installed.")?;
+            let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            // Under the organization's managed config this writes nothing.
+            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+            let mut c = cli_command(&exe);
+            scrub(&mut c, |n| super::terminal::OPENCODE_SCRUB.matches(n));
+            c.env("OPENCODE_CONFIG_DIR", opencode::profile_dir(&home)).env("CONSUS_API_KEY", key);
+            for (k, v) in crate::policy::policy().env_of("opencode") {
+                c.env(k, v);
+            }
+            c
+        }
+        Tool::Cline => {
+            let exe = terminal_cli(t).ok_or("Cline is not installed.")?;
+            let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            cline::write_config(&home, models, target)?;
+            let mut c = cli_command(&exe);
+            scrub(&mut c, |n| super::terminal::CLINE_SCRUB.matches(n));
+            c.env("CLINE_DIR", cline::profile_dir(&home)).env("OPENAI_API_KEY", key);
+            for (k, v) in crate::policy::policy().env_of("cline") {
                 c.env(k, v);
             }
             c

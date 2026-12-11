@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::*;
 use crate::models::Target;
-use crate::{claude_code, codex, config, factory, keychain, pi};
+use crate::{claude_code, cline, codex, config, factory, keychain, opencode, pi};
 
 /// Unsets, in shell, every variable whose name matches the pattern, for a
 /// Terminal window, whose environment the launcher cannot set directly.
@@ -61,6 +61,16 @@ pub(crate) const PI_SCRUB: Scrub = Scrub {
     suffixes: &["_API_KEY"],
     exact: &["HF_TOKEN", "COPILOT_GITHUB_TOKEN"],
 };
+/// Anything that could point OpenCode at another config (OPENCODE_CONFIG,
+/// OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG_DIR) or turn on its Exa web
+/// search (EXA_API_KEY). Other providers' credentials need no scrub: the
+/// config's enabled_providers loads the gateway alone.
+pub(crate) const OPENCODE_SCRUB: Scrub = Scrub { prefixes: &["OPENCODE", "EXA"], suffixes: &[], exact: &[] };
+/// Anything that could point Cline at another folder or settings file
+/// (CLINE_DIR, CLINE_DATA_DIR, CLINE_PROVIDER_SETTINGS_PATH,
+/// CLINE_MCP_SETTINGS_PATH) or another OpenAI endpoint or key; the launcher
+/// sets OPENAI_API_KEY itself.
+pub(crate) const CLINE_SCRUB: Scrub = Scrub { prefixes: &["CLINE", "OPENAI"], suffixes: &[], exact: &[] };
 /// Anything that could point droid at another home, org source, or
 /// Factory's own key (FACTORY_API_KEY).
 pub(crate) const FACTORY_SCRUB: Scrub = Scrub { prefixes: &["FACTORY"], suffixes: &[], exact: &[] };
@@ -126,6 +136,28 @@ fn factory_script(work: &Path, profile: &Path, org: Option<&Path>, bin: &Path, c
         "cd \"{}\" || exit 1; {} export PATH=\"{}:$PATH\" FACTORY_HOME_OVERRIDE=\"{}\" FACTORY_DROID_AUTO_UPDATE_ENABLED=\"false\"{org}; clear; exec \"{}\"",
         work.display(),
         scrub(&FACTORY_SCRUB.pattern()),
+        bin.display(),
+        profile.display(),
+        cli.display()
+    )
+}
+
+/// The policy document's environment for a tool, as `NAME="value"` words
+/// (its values carry no quote or dollar: policy.rs checks).
+fn policy_env(id: &str) -> String {
+    crate::policy::policy().env_of(id).into_iter().map(|(k, v)| format!(" {k}=\"{v}\"")).collect()
+}
+
+/// A terminal script that fetches the key from the keychain helper into
+/// one variable of the tool's own environment, as Codex's does, and execs
+/// the tool. No key, no tool: it would start and fail every request.
+#[allow(clippy::too_many_arguments)]
+fn key_env_script(work: &Path, scrub_with: &Scrub, key_var: &str, helper: &Path, bin: &Path, dir_var: &str, profile: &Path, env: &str, cli: &Path) -> String {
+    format!(
+        "cd \"{}\" || exit 1; {} {key_var}=\"$(\"{}\")\" || exit 1; export PATH=\"{}:$PATH\" {key_var} {dir_var}=\"{}\"{env}; clear; exec \"{}\"",
+        work.display(),
+        scrub(&scrub_with.pattern()),
+        helper.display(),
         bin.display(),
         profile.display(),
         cli.display()
@@ -233,6 +265,32 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
                 cli.display()
             ))
         }
+        Tool::OpenCode => {
+            let cli = cli(app, "opencode").ok_or("OpenCode is not installed.")?;
+            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            let helper = helper_path(&helper_dir, OPENCODE_HELPER_NAME);
+            config::write_helper(&helper)?;
+            // Under the organization's managed config this writes nothing.
+            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            // An npm install is a Node script; its node sits next to it.
+            let bin = cli.parent().ok_or("OpenCode is not installed.")?;
+            let profile = opencode::profile_dir(&home);
+            Ok(key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, bin, "OPENCODE_CONFIG_DIR", &profile, &policy_env("opencode"), &cli))
+        }
+        Tool::Cline => {
+            let cli = cli(app, "cline").ok_or("Cline is not installed.")?;
+            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            let helper = helper_path(&helper_dir, CLINE_HELPER_NAME);
+            config::write_helper(&helper)?;
+            cline::write_config(&home, models, target)?;
+            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            let bin = cli.parent().ok_or("Cline is not installed.")?;
+            let profile = cline::profile_dir(&home);
+            // Cline's openai-compatible provider reads the key from
+            // OPENAI_API_KEY when providers.json has none (cline.rs).
+            Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &policy_env("cline"), &cli))
+        }
         Tool::Factory => {
             let cli = cli(app, "droid").ok_or("Factory is not installed.")?;
             let bin = cli.parent().ok_or("Factory is not installed.")?;
@@ -268,7 +326,7 @@ mod tests {
 
     #[test]
     fn scrub_names_are_plain_identifiers_so_the_pattern_needs_no_escaping() {
-        for s in [&CLAUDE_SCRUB, &CODEX_SCRUB, &PI_SCRUB, &FACTORY_SCRUB] {
+        for s in [&CLAUDE_SCRUB, &CODEX_SCRUB, &PI_SCRUB, &OPENCODE_SCRUB, &CLINE_SCRUB, &FACTORY_SCRUB] {
             for n in s.prefixes.iter().chain(s.suffixes).chain(s.exact) {
                 assert!(n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{n}");
             }
@@ -313,6 +371,23 @@ mod tests {
         let locked = factory_script(&work, &profile, None, &bin, &cli);
         assert!(locked.contains("FACTORY_HOME_OVERRIDE") && !locked.contains("FACTORY_ORG_MANAGED_SETTINGS_LOCAL_PATH"), "under the lock: {locked}");
         assert!(FACTORY_SCRUB.matches("FACTORY_API_KEY") && FACTORY_SCRUB.matches("FACTORY_TELEMETRY_INGEST_BASE_URL") && !FACTORY_SCRUB.matches("PATH"));
+    }
+
+    #[test]
+    fn opencode_and_cline_scripts_fetch_the_key_into_the_tools_environment_only() {
+        let p = |s: &str| PathBuf::from(s);
+        let (work, helper, bin) = (p("/Users/x/Consus"), p("/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper"), p("/Users/x/.local/bin"));
+        let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &policy_env("opencode"), &p("/Users/x/.local/bin/opencode"));
+        assert!(s.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((OPENCODE|EXA)[A-Za-z0-9_]*)=\""), "{s}");
+        assert!(s.contains(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_FREE_MODELS=\"1\"; clear; exec \"/Users/x/.local/bin/opencode\""), "{s}");
+        let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &policy_env("cline"), &p("/Users/x/.local/bin/cline"));
+        assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
+        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_TELEMETRY_DISABLED=\"1\";"), "{c}");
+        for script in [&s, &c] {
+            assert!(!script.contains('\''), "nothing Terminal's quoting cannot carry: {script}");
+        }
+        assert!(CLINE_SCRUB.matches("OPENAI_BASE_URL") && CLINE_SCRUB.matches("CLINE_DATA_DIR") && !CLINE_SCRUB.matches("PATH"));
+        assert!(OPENCODE_SCRUB.matches("OPENCODE_CONFIG_CONTENT") && OPENCODE_SCRUB.matches("EXA_API_KEY") && !OPENCODE_SCRUB.matches("CONSUS_API_KEY"));
     }
 
     /// Against the real droid on this machine (`droid` in ~/.local/bin):
