@@ -19,8 +19,8 @@
 //   Tools            [tools] the tools shown, as an array or a
 //                    comma-separated string of: claude-desktop,
 //                    chatgpt-desktop, claude-code, codex-cli, pi, factory,
-//                    vscode; absent, every tool but Factory and VS Code,
-//                    which are opt-in
+//                    vscode, openwork; absent, every tool but Factory, VS
+//                    Code and OpenWork, which are opt-in
 //   OrgName          [org_name] shown in the launcher's header
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
 //                    from the machine: off (default) or on
@@ -53,7 +53,7 @@ use crate::models::{valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_
 pub const DOMAIN: &str = "io.consus.launcher";
 
 /// The portal's tool ids, and the launcher's key for each.
-const TOOL_IDS: [(&str, &str); 9] = [
+const TOOL_IDS: [(&str, &str); 10] = [
     ("claude-desktop", "desktop"),
     ("chatgpt-desktop", "chatgpt"),
     ("claude-code", "code"),
@@ -63,13 +63,16 @@ const TOOL_IDS: [(&str, &str); 9] = [
     ("cline", "cline"),
     ("factory", "factory"),
     ("vscode", "vscode"),
+    ("openwork", "openwork"),
 ];
 
 /// Tools an org must name to have: every Factory user signs in to Factory
 /// with their own identity, which an admin should choose to allow, and VS
 /// Code takes the key by a paste, which an admin should choose too. The
 /// portal's default (`fromDocument(null)`) leaves out the same tools.
-const DEFAULT_OFF: [&str; 2] = ["factory", "vscode"];
+/// OpenWork copies the key into a file in its profile (openwork.rs), the
+/// one tool that puts it on disk, so an org must choose it too.
+const DEFAULT_OFF: [&str; 3] = ["factory", "vscode", "openwork"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {

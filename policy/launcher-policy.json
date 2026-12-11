@@ -275,6 +275,22 @@
         "lock": "`requirements.toml` from the portal"
       }
     },
+    "openwork": {
+      "name": "OpenWork",
+      "file": "opencode.json in the launcher's OpenWork profile (~/.openwork-consus-gateway/opencode/config), written as OpenCode's is (OpenWork runs OpenCode underneath), and baseUrl in its openwork/config/desktop-bootstrap.json; plus the environment of the OpenWork process. OpenWork itself copies the key into openwork/config/opencode-v2/state/config/opencode.json in that profile. macOS only; OpenWork has no managed settings and no lock.",
+      "env": {
+        "OPENCODE_DISABLE_FREE_MODELS": "1"
+      },
+      "lock": null,
+      "readme": {
+        "telemetry": "Off: OpenCode's update check and session sharing, OpenWork's free models, and OpenWork Cloud sign-in. The app keeps its own update check and other connections; no setting turns them off",
+        "web_search": "Not offered by the Consus provider; the gateway refuses it",
+        "web_fetch": "Not restricted",
+        "shell": "Not restricted: no sandbox setting",
+        "leaves_machine": "Update check (`github.com`), analytics (`us.i.posthog.com`), OpenWork's model catalog and site (`models.openworklabs.com`, `openworklabs.com`), and engine packages from `registry.npmjs.org` (0.18.67, hosts only, contents not read). OpenWork also copies the key into a file in its profile",
+        "lock": "OpenWork offers no lock without OpenWork Cloud; the network edge"
+      }
+    },
     "pi": {
       "name": "Pi",
       "file": "Environment of the Pi process the launcher starts; Pi has no managed settings and no lock.",

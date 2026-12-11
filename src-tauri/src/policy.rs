@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(p.schema, 1);
         assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "bump policy.launcher with the version");
         let ids: Vec<&str> = p.tools.keys().map(String::as_str).collect();
-        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "opencode", "pi", "vscode"]);
+        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "opencode", "openwork", "pi", "vscode"]);
         for (id, t) in &p.tools {
             assert!(!t.name.is_empty(), "{id} has a name");
             if let Some(base) = &t.extends {
@@ -558,7 +558,7 @@ mod tests {
         let mut out = String::from(
             "| | Inference | Vendor telemetry and updates | Web search | Web fetch, off / on | Agent shell network, off / on | What still leaves the machine | Lock it for the user |\n|---|---|---|---|---|---|---|---|\n",
         );
-        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "cline", "factory", "vscode"] {
+        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "cline", "factory", "vscode", "openwork"] {
             let t = p.tool(id);
             let r = &t.readme;
             out.push_str(&format!(

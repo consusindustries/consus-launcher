@@ -144,6 +144,20 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
     if lock.exists() {
         return Ok(false);
     }
+    if by_maker(models_json, t).is_empty() {
+        return Err(no_models_message(t));
+    }
+    fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
+    let path = config_path(home);
+    write_file(&path, models_json, t)?;
+    Ok(true)
+}
+
+/// Merges the launcher's keys into the opencode.json at `path`: the policy
+/// document's static keys, provider.consus, and model / small_model. Shared
+/// with OpenWork (openwork.rs), which runs OpenCode underneath, so the
+/// Consus rows have one source. `path`'s folder must exist.
+pub fn write_file(path: &Path, models_json: &Value, t: &Target) -> Result<(), String> {
     let own = by_maker(models_json, t);
     if own.is_empty() {
         return Err(no_models_message(t));
@@ -151,10 +165,7 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
     let list = models::ordered(own, t.models.as_ref());
     let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
     let named = models::named(&list, t.models.as_ref()).map(|(id, _)| id.clone());
-
-    fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
-    let path = config_path(home);
-    let mut doc = read_object(&path)?;
+    let mut doc = read_object(path)?;
 
     doc.insert("$schema".into(), json!("https://opencode.ai/config.json"));
     for (k, v) in crate::policy::policy().opencode_static() {
@@ -180,19 +191,22 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
     if consus_model(doc.get("small_model"), &ids).is_none() {
         doc.insert("small_model".into(), json!(format!("{PROVIDER}/{}", background(&list))));
     }
-    write_object(&path, doc)?;
-    Ok(true)
+    write_object(path, doc)
 }
 
 /// Removes the launcher's provider, a Consus model or small model, and the
 /// provider allowlist it set; leaves everything else, including the profile
 /// directory and the user's other keys.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    let path = config_path(home);
+    remove_file(&config_path(home))
+}
+
+/// remove_config for the opencode.json at `path` (OpenWork's too).
+pub fn remove_file(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
     }
-    let mut doc = read_object(&path)?;
+    let mut doc = read_object(path)?;
     let mut changed = doc.get_mut("provider").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
     for k in ["model", "small_model"] {
         if doc.get(k).and_then(Value::as_str).is_some_and(|m| m.starts_with("consus/")) {
@@ -205,7 +219,7 @@ pub fn remove_config(home: &Path) -> Result<(), String> {
         changed = true;
     }
     if changed {
-        write_object(&path, doc)?;
+        write_object(path, doc)?;
     }
     Ok(())
 }

@@ -167,7 +167,7 @@ fn terminal_cli(t: Tool) -> Option<PathBuf> {
         Tool::Pi => cli("pi"),
         Tool::OpenCode => cli("opencode"),
         Tool::Cline => cli("cline"),
-        Tool::Desktop | Tool::ChatGpt | Tool::Factory | Tool::VsCode => None,
+        Tool::Desktop | Tool::ChatGpt | Tool::Factory | Tool::VsCode | Tool::OpenWork => None,
     }
 }
 
@@ -221,7 +221,7 @@ fn icon(t: Tool) -> Option<String> {
         Tool::OpenCode => Some(format!("data:image/svg+xml;base64,{}", b64(OPENCODE_ICON.as_bytes()))),
         Tool::Cline => Some(format!("data:image/svg+xml;base64,{}", b64(CLINE_ICON.as_bytes()))),
         // VS Code's comes from its own install (tools/vscode.rs).
-        Tool::Factory | Tool::VsCode => None,
+        Tool::Factory | Tool::VsCode | Tool::OpenWork => None,
     };
     ICONS.lock().unwrap().insert(k, made.clone());
     made
@@ -249,7 +249,7 @@ pub fn status(t: Tool) -> (bool, Option<String>) {
         Tool::ChatGpt => chatgpt_exe().is_some(),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline => terminal_cli(t).is_some(),
         // macOS only until its Windows release; tools.rs never offers it here.
-        Tool::Factory => false,
+        Tool::Factory | Tool::OpenWork => false,
         // Found by tools/vscode.rs; detect_tools never asks here.
         Tool::VsCode => false,
     };
@@ -441,6 +441,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline);
     let mut cmd = match t {
         Tool::Factory => return Err("Factory is not available on Windows yet.".into()),
+        Tool::OpenWork => return Err("OpenWork is not supported on Windows yet.".into()),
         Tool::VsCode => return Err("VS Code is opened by tools/vscode.rs.".into()),
         Tool::Desktop => {
             let exe = claude_desktop_exe().ok_or("Claude is not installed.")?;

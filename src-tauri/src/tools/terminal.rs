@@ -316,7 +316,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             };
             Ok(factory_script(&work, &profile, org.as_deref(), bin, &cli))
         }
-        Tool::Desktop | Tool::ChatGpt | Tool::VsCode => Err(format!("{} is not a terminal tool.", name(t))),
+        Tool::Desktop | Tool::ChatGpt | Tool::VsCode | Tool::OpenWork => Err(format!("{} is not a terminal tool.", name(t))),
     }
 }
 

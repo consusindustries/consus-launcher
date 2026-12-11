@@ -23,7 +23,7 @@ pub(crate) mod vscode;
 mod win;
 use connectors::{launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
 use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB};
-use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, opencode, pi, settings};
+use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, opencode, openwork, pi, settings};
 
 /// Claude Desktop runs the launcher binary under this name to fetch the key.
 pub const HELPER_NAME: &str = "claude-key-helper";
@@ -116,10 +116,21 @@ pub enum Tool {
     Cline,
     Factory,
     VsCode,
+    OpenWork,
 }
 
-const TOOLS: [Tool; 9] =
-    [Tool::Desktop, Tool::ChatGpt, Tool::Code, Tool::Codex, Tool::Pi, Tool::OpenCode, Tool::Cline, Tool::Factory, Tool::VsCode];
+const TOOLS: [Tool; 10] = [
+    Tool::Desktop,
+    Tool::ChatGpt,
+    Tool::Code,
+    Tool::Codex,
+    Tool::Pi,
+    Tool::OpenCode,
+    Tool::Cline,
+    Tool::Factory,
+    Tool::VsCode,
+    Tool::OpenWork,
+];
 
 fn key(t: Tool) -> &'static str {
     match t {
@@ -132,6 +143,7 @@ fn key(t: Tool) -> &'static str {
         Tool::Cline => "cline",
         Tool::Factory => "factory",
         Tool::VsCode => "vscode",
+        Tool::OpenWork => "openwork",
     }
 }
 
@@ -146,6 +158,7 @@ fn name(t: Tool) -> &'static str {
         Tool::Cline => "Cline",
         Tool::Factory => "Factory",
         Tool::VsCode => "VS Code",
+        Tool::OpenWork => "OpenWork",
     }
 }
 
@@ -154,9 +167,10 @@ fn tool_from_key(k: &str) -> Option<Tool> {
 }
 
 /// Whether this platform has the tool at all: Factory is macOS only until
-/// its Windows release (docs/factory.md).
+/// its Windows release (docs/factory.md), and OpenWork while it is a proof
+/// of concept.
 fn offered(t: Tool) -> bool {
-    !(cfg!(windows) && t == Tool::Factory)
+    !(cfg!(windows) && matches!(t, Tool::Factory | Tool::OpenWork))
 }
 
 /// A GUI app in a bundle that the launcher may quit and place by name. A
@@ -184,6 +198,14 @@ fn app_spec(t: Tool) -> Option<AppSpec> {
             exec: "ChatGPT",
             bundle: "com.openai.codex",
             process: "ChatGPT",
+        }),
+        // electron-builder's names for productName OpenWork, appId
+        // com.differentai.openwork (apps/desktop/electron-builder.yml).
+        Tool::OpenWork => Some(AppSpec {
+            app_name: "OpenWork.app",
+            exec: "OpenWork",
+            bundle: "com.differentai.openwork",
+            process: "OpenWork",
         }),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => None,
     }
@@ -571,7 +593,7 @@ fn org_policy(t: Tool) -> bool {
         Tool::Factory => factory_policy(),
         Tool::OpenCode => opencode_policy(),
         Tool::VsCode => vscode_policy(),
-        Tool::ChatGpt | Tool::Codex | Tool::Pi | Tool::Cline => false,
+        Tool::ChatGpt | Tool::Codex | Tool::Pi | Tool::Cline | Tool::OpenWork => false,
     }
 }
 
@@ -605,6 +627,7 @@ fn no_models(t: Tool, models: &Value, target: &Target) -> Option<String> {
         Tool::Cline => cline::no_models(models, target),
         Tool::Factory => factory::no_models(models, target),
         Tool::VsCode => crate::vscode::no_models(models, target),
+        Tool::OpenWork => openwork::no_models(models, target),
     }
 }
 
@@ -897,7 +920,7 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
     // Configure only once the app is not running: these apps rewrite their
     // config on the way out. The key reaches each app the way its format
     // allows without ever being written to a file.
-    let mut env: Option<(&str, String)> = None;
+    let mut env: Vec<(String, std::ffi::OsString)> = Vec::new();
     match t {
         Tool::Desktop if policy => {}
         Tool::Desktop => {
@@ -914,7 +937,14 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
                 let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
             chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
-            env = Some(("CONSUS_API_KEY", k));
+            env.push(("CONSUS_API_KEY".into(), k.into()));
+        }
+        Tool::OpenWork => {
+            let k = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            openwork::write_config(&home, models, target)?;
+            env.extend(openwork::profile_env(&home).into_iter().map(|(n, p)| (n.to_string(), p.into_os_string())));
+            env.extend(crate::policy::policy().env_of("openwork").into_iter().map(|(n, v)| (n, v.into())));
+            env.push((openwork::KEY_ENV.into(), k.into()));
         }
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => {
             return Err(format!("{} is not a desktop app.", name(t)))
@@ -928,13 +958,14 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
     // ChatGPT's embedded Codex must not read another home or endpoint.
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
-        if inherited_claude_var(&name) || (t == Tool::ChatGpt && CODEX_SCRUB.matches(&name)) {
+        if inherited_claude_var(&name)
+            || (t == Tool::ChatGpt && CODEX_SCRUB.matches(&name))
+            || (t == Tool::OpenWork && openwork::scrubbed(&name))
+        {
             cmd.env_remove(k);
         }
     }
-    if let Some((k, v)) = env {
-        cmd.env(k, v);
-    }
+    cmd.envs(env);
     let before = running_pids(s.process);
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     let (pid, started) = (child.id(), Instant::now());
@@ -1012,7 +1043,7 @@ fn terminal_process(t: Tool) -> Option<&'static str> {
         Tool::OpenCode => Some("opencode"),
         Tool::Cline => Some("cline"),
         Tool::Factory => Some("droid"),
-        Tool::Desktop | Tool::ChatGpt | Tool::VsCode => None,
+        Tool::Desktop | Tool::ChatGpt | Tool::VsCode | Tool::OpenWork => None,
     }
 }
 
@@ -1119,6 +1150,7 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
         Tool::Cline => cline::remove_config(home),
         Tool::Factory => factory::remove_config(home),
         Tool::VsCode => crate::vscode::remove_config(home),
+        Tool::OpenWork => openwork::remove_config(home),
     }
 }
 
@@ -1170,7 +1202,7 @@ fn holds_launcher_config(home: &Path, t: Tool) -> bool {
     match t {
         Tool::Desktop => config::has_claude_desktop(home),
         Tool::ChatGpt => chatgpt::has_config(home),
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => false,
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode | Tool::OpenWork => false,
     }
 }
 
@@ -1383,7 +1415,7 @@ mod tests {
             assert!(no_models(tool, &none, &t).is_some_and(|m| m.contains("ITAR")), "{}", key(tool));
         }
         assert_eq!(no_models(Tool::Pi, &none, &t).as_deref(), Some("No ITAR models for Pi are available to this key."));
-        assert!(turned_off(&allowing(None)) == [Tool::Factory, Tool::VsCode], "greyed tools keep their settings; Factory and VS Code are opt-in");
+        assert!(turned_off(&allowing(None)) == [Tool::Factory, Tool::VsCode, Tool::OpenWork], "greyed tools keep their settings; Factory, VS Code and OpenWork are opt-in");
         let claude = json!([{ "id": "consus/claude-opus-5:itar" }]);
         assert_eq!(no_models(Tool::Desktop, &claude, &t), None);
         assert!(no_models(Tool::ChatGpt, &claude, &t).is_some(), "a Claude model is no use to ChatGPT");
@@ -1398,10 +1430,10 @@ mod tests {
 
     #[test]
     fn only_the_tools_left_out_are_turned_off() {
-        assert!(turned_off(&allowing(None)) == [Tool::Factory, Tool::VsCode], "with no list, every tool but the opt-in ones");
+        assert!(turned_off(&allowing(None)) == [Tool::Factory, Tool::VsCode, Tool::OpenWork], "with no list, every tool but the opt-in ones");
         assert!(turned_off(&allowing(Some(TOOLS.map(key).to_vec()))).is_empty());
         let off: Vec<&str> = turned_off(&allowing(Some(vec!["code", "codex"]))).into_iter().map(key).collect();
-        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "cline", "factory", "vscode"]);
+        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "cline", "factory", "vscode", "openwork"]);
     }
 
     #[test]

@@ -5,8 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 
 const PORTAL_URL = "https://portal.consus.io";
 // Tools the launcher detects, configures, and launches.
-type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "cline" | "factory" | "vscode";
-const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "cline", "factory", "vscode"];
+type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "cline" | "factory" | "vscode" | "openwork";
+const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "cline", "factory", "vscode", "openwork"];
 const DOWNLOAD: Record<Tool, string> = {
   desktop: "https://claude.ai/download",
   chatgpt: "https://openai.com/chatgpt/download/",
@@ -17,6 +17,7 @@ const DOWNLOAD: Record<Tool, string> = {
   cline: "https://cline.bot/cli",
   factory: "https://factory.ai",
   vscode: "https://code.visualstudio.com/download",
+  openwork: "https://openworklabs.com/download",
 };
 const NOT_INSTALLED: Record<Tool, string> = {
   desktop: "Not installed · get it from claude.ai/download",
@@ -28,6 +29,7 @@ const NOT_INSTALLED: Record<Tool, string> = {
   cline: "Not installed · get it from cline.bot",
   factory: "Not installed · get it from factory.ai",
   vscode: "Not installed · get it from code.visualstudio.com",
+  openwork: "Not installed · get it from openworklabs.com",
 };
 const isTool = (k: string): k is Tool => (TOOLS as string[]).includes(k);
 // Tools the launcher has running right now; more than one can be up.
@@ -169,7 +171,7 @@ function renderSettings(s: SettingsView): void {
   const v = s.values;
   const rows: [Field, string, string][] = v
     ? [
-        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but Factory and VS Code"],
+        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but Factory, VS Code and OpenWork"],
         ["level", "Compliance", v.level],
         ["web_access", "Web access", v.web_access ? "On" : "Off"],
         ["connectors", "Connectors", v.connectors.join(", ") || "None"],
