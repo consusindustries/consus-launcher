@@ -7,6 +7,7 @@ mod custom;
 mod factory;
 mod keychain;
 mod models;
+mod opencode;
 mod pi;
 mod policy;
 mod portal;
