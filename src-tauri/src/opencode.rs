@@ -1,6 +1,37 @@
 // OpenCode: the launcher's own config folder at ~/.opencode-consus-gateway,
 // set through OPENCODE_CONFIG_DIR. Checked against OpenCode 1.19.6 (tag
-// v1.19.6, the release users run), 2026-12-11.
+// v1.19.6) and 2.5.1 (tag v2.5.1, the V2 line, `@opencode/cli`), source
+// only for 2.5.1, 2026-12-11. Paths below are 1.19.6's unless marked V2.
+//
+// V2's background service. V2's TUI by default starts, or reuses, one
+// `opencode serve --service` per user, registered in the state folder
+// (~/.local/state/opencode/service.json), whatever config folder started it:
+// reuse checks the version only (packages/client/src/effect/service.ts:49-127,
+// service-probe.ts:22-32). So the tile would attach to a service the person
+// started themselves, on their own config and without the gateway, or start
+// one detached (service-contender.ts:24-53) that holds CONSUS_API_KEY and
+// outlives the Terminal. The launcher writes `service.json` with
+// `"disabled": true` into its own folder on every launch, lock or not:
+// V2 reads that file from the config folder, which OPENCODE_CONFIG_DIR sets
+// (packages/cli/src/services/service-config.ts:51-54 the name, 118-134 the
+// path, 186-207 the read; index.ts:162), and with `disabled` the TUI runs a
+// private `serve --stdio` child that ends when the TUI's stdin pipe closes
+// (services/server-connection.ts:51-53, services/standalone.ts:17-33). The
+// same on Windows (path.join; only the service's port differs). 1.19.6 has
+// no service and never reads the file.
+//
+// What OPENCODE_CONFIG_DIR does in V2: it replaces the global folder
+// (packages/util/src/global.ts:79, cli/src/index.ts:162), so the person's
+// ~/.config/opencode is not read at all. Project config (opencode.json and
+// .opencode found walking up from the working folder, with no stop at home:
+// core/src/config/discovery.ts:95-102) loads after it and wins on ordinary
+// settings; only the provider allowlist, a policy in V2, is evaluated
+// earliest-first, so ours holds (core/src/managed-policy.ts:10-43). The
+// launcher starts in the empty ~/Consus, as for Claude Code and Codex, and
+// leaves project config on as they do; walking up from ~/Consus, V2 also
+// reads ~/opencode.json and ~/.opencode as project config. The switch that
+// would drop project config is OPENCODE_DISABLE_PROJECT_CONFIG (V2
+// server-process.ts:124-126; 1.19.6 config.ts:420).
 //
 // What OPENCODE_CONFIG_DIR does in 1.19.6: it adds a layer, it does not
 // replace the global one. Config is merged in this order, later wins
@@ -13,7 +44,8 @@
 // read beneath ours and never written; ours wins over it, and
 // enabled_providers = ["consus"] (provider.ts:1496-1497) limits OpenCode to
 // the Consus provider whatever else it names. 1.19.6 has no switch that
-// skips the global config.
+// skips the global config: a custom agent the person defined there with its
+// own `permission` can re-allow web fetch (see Web access below).
 //
 // Docs checked: the Consus integration guide for OpenCode, including its
 //   Enterprise Rollout section, and the Consus portal's managed-config
@@ -54,6 +86,17 @@
 // Network (1.19.6): see the env in policy/launcher-policy.json and
 // seed_npm() below. Autoupdate is set by env as well as the file because
 // the update check reads only the global config (cli/upgrade.ts:22-23).
+// V2 honours OPENCODE_DISABLE_AUTOUPDATE (cli/src/services/updater.ts:608),
+// OPENCODE_DISABLE_MODELS_FETCH (cli/src/server-process.ts:120) and
+// OPENCODE_DISABLE_FREE_MODELS (core/src/model.ts:144);
+// OPENCODE_DISABLE_LSP_DOWNLOAD and OPENCODE_DISABLE_DEFAULT_PLUGINS are
+// read nowhere in V2 (no LSP downloads, no config-folder npm install left),
+// so they are kept for 1.19.6 only. Both lines fetch tree-sitter grammars
+// from github.com / raw.githubusercontent.com the first time the TUI
+// highlights a language (packages/tui/src/parsers-config.ts), with no
+// switch. OTEL_* is not scrubbed, as for the other tools: V2 exports
+// traces only to an OTEL_EXPORTER_OTLP_ENDPOINT the person set themselves
+// (cli/src/index.ts:167-175).
 //
 // The key: the provider's x-api-key is "{env:CONSUS_API_KEY}", as in the
 // guide, and the Terminal script fetches it from the keychain helper into
@@ -61,7 +104,8 @@
 //
 // The lock: the portal deploys a machine-wide managed config that users
 // cannot override (lock path in policy/launcher-policy.json). When it
-// exists the launcher writes no opencode.json at all; the launch still puts
+// exists the launcher writes no opencode.json at all, only service.json
+// (which is not config and which the managed file cannot set); the launch still puts
 // CONSUS_API_KEY in the environment, which is harmless when the managed file
 // reads the key from {file:~/.consus/api_key} instead.
 //
@@ -112,6 +156,42 @@ pub fn profile_dir(home: &Path) -> PathBuf {
 
 fn config_path(home: &Path) -> PathBuf {
     profile_dir(home).join("opencode.json")
+}
+
+/// V2's service settings, read from the config folder (see the header).
+fn service_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("service.json")
+}
+
+/// Turns V2's shared background service off for the launcher's folder:
+/// `"disabled": true` in service.json, the person's other keys kept (V2's
+/// `opencode service set` writes the same file). 1.19.6 ignores it.
+fn write_service(home: &Path) -> Result<(), String> {
+    fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
+    let path = service_path(home);
+    let mut doc = read_object(&path)?;
+    if doc.get("disabled") == Some(&json!(true)) {
+        return Ok(());
+    }
+    doc.insert("disabled".into(), json!(true));
+    write_object(&path, doc)
+}
+
+/// Takes the launcher's `disabled` out of service.json, and the file with it
+/// when nothing else is left.
+fn remove_service(home: &Path) -> Result<(), String> {
+    let path = service_path(home);
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut doc = read_object(&path)?;
+    if doc.remove("disabled").is_none() {
+        return Ok(());
+    }
+    if doc.is_empty() {
+        return fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    write_object(&path, doc)
 }
 
 fn no_models_message(t: &Target) -> String {
@@ -203,10 +283,11 @@ fn set_permission(doc: &mut Map<String, Value>, ours: Map<String, Value>) -> Res
     Ok(())
 }
 
-/// Writes the launcher's keys into opencode.json, unless the organization's
-/// managed config (`lock`) exists: then nothing is written and this returns
-/// false.
+/// Writes service.json (always: V2's private server), then the launcher's
+/// keys into opencode.json, unless the organization's managed config
+/// (`lock`) exists: then no opencode.json is written and this returns false.
 pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -> Result<bool, String> {
+    write_service(home)?;
     if lock.exists() {
         return Ok(false);
     }
@@ -271,9 +352,11 @@ fn seed_npm(dir: &Path) -> Result<(), String> {
 }
 
 /// Removes the launcher's provider, a Consus model or small model, the
-/// provider allowlist it set, and its permission keys; leaves everything else, including the profile
-/// directory and the user's other keys.
+/// provider allowlist it set, and its permission keys, and its key in
+/// service.json; leaves everything else, including the profile directory
+/// and the user's other keys.
 pub fn remove_config(home: &Path) -> Result<(), String> {
+    remove_service(home)?;
     let path = config_path(home);
     if !path.exists() {
         return Ok(());
@@ -480,12 +563,41 @@ mod tests {
     }
 
     #[test]
-    fn under_the_managed_lock_nothing_is_written() {
+    fn under_the_managed_lock_only_the_service_switch_is_written() {
         let home = temp_home("locked");
         let lock = home.join("managed-opencode.json");
         fs::write(&lock, "{}").unwrap();
         assert!(!write_config(&home, &lock, &serde_json::from_str(MODELS).unwrap(), &Target::default()).unwrap());
-        assert!(!profile_dir(&home).exists(), "no folder, no file");
+        assert!(!config_path(&home).exists(), "no opencode.json");
+        assert!(!profile_dir(&home).join("node_modules").exists());
+        assert_eq!(read(&service_path(&home)), json!({ "disabled": true }), "V2's shared service stays off under the lock too");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_v2_service_is_off_on_every_launch_and_back_to_the_person_at_sign_out() {
+        let home = temp_home("service");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        write(&home, &models, &Target::default()).unwrap();
+        // V2 reads <OPENCODE_CONFIG_DIR>/service.json; the launcher's folder is that.
+        assert_eq!(service_path(&home), profile_dir(&home).join("service.json"));
+        assert_eq!(read(&service_path(&home)), json!({ "disabled": true }));
+        remove_config(&home).unwrap();
+        assert!(!service_path(&home).exists(), "only the launcher's key was in it");
+
+        // A value the person set (`opencode service set`) is overridden, others kept.
+        fs::write(service_path(&home), r#"{ "disabled": false, "port": 5000 }"#).unwrap();
+        write(&home, &models, &Target::default()).unwrap();
+        assert_eq!(read(&service_path(&home)), json!({ "disabled": true, "port": 5000 }));
+        remove_config(&home).unwrap();
+        assert_eq!(read(&service_path(&home)), json!({ "port": 5000 }));
+        remove_config(&home).unwrap();
+        assert_eq!(read(&service_path(&home)), json!({ "port": 5000 }), "nothing of ours, nothing changed");
+
+        // An unreadable file blocks the launch rather than starting a shared service.
+        fs::write(service_path(&home), "[").unwrap();
+        assert!(write(&home, &models, &Target::default()).is_err());
+        assert_eq!(fs::read_to_string(service_path(&home)).unwrap(), "[");
         let _ = fs::remove_dir_all(&home);
     }
 }

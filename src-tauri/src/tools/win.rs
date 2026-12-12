@@ -147,8 +147,10 @@ fn cli(program: &str) -> Option<PathBuf> {
     let home = env_dir("USERPROFILE");
     let appdata = env_dir("APPDATA");
     let candidates = [
-        home.map(|h| h.join(".local\\bin").join(format!("{program}.exe"))),
+        home.as_ref().map(|h| h.join(".local\\bin").join(format!("{program}.exe"))),
         appdata.map(|a| a.join("npm").join(format!("{program}.cmd"))),
+        // OpenCode's install script (opencode.ai/install, under Git Bash): %USERPROFILE%\.opencode\bin.
+        home.zip(super::own_bin_dir(program)).map(|(h, d)| h.join(d).join(format!("{program}.exe"))),
     ];
     if let Some(p) = candidates.into_iter().flatten().find(|p| p.exists()) {
         return Some(p);

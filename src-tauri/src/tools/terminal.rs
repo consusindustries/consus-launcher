@@ -393,7 +393,10 @@ mod tests {
         let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &cline_env(&p("/Users/x")), &p("/Users/x/.local/bin/cline"));
         assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
         // CLINE_SANDBOX keeps interactive runs off the hub; its data folder is the profile's own, so nothing moves.
-        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SANDBOX=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\" CLINE_SANDBOX_DATA_DIR=\"/Users/x/.cline-consus-gateway/data\";"), "{c}");
+        // The data folder is joined by the platform's own rule (this script runs on macOS only; the tests also run on Windows).
+        let data = cline::data_dir(&p("/Users/x"));
+        assert!(data.ends_with(".cline-consus-gateway/data") && data.starts_with("/Users/x"), "{}", data.display());
+        assert!(c.contains(&format!(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SANDBOX=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\" CLINE_SANDBOX_DATA_DIR=\"{}\";", data.display())), "{c}");
         for script in [&s, &c] {
             assert!(!script.contains('\''), "nothing Terminal's quoting cannot carry: {script}");
         }

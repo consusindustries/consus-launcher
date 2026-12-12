@@ -243,7 +243,8 @@ fn cli(app: &AppHandle, program: &'static str) -> Option<PathBuf> {
         }
     }
     let home = app.path().home_dir().ok()?;
-    let fixed = [home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
+    let mut fixed = vec![home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
+    fixed.extend(own_bin_dir(program).map(|d| home.join(d)));
     let found = fixed.into_iter().map(|d| d.join(program)).find(|p| p.exists());
     if found.is_none() && matches!(cached, Some((None, at)) if at.elapsed() < SHELL_RECHECK) {
         return None;
@@ -251,6 +252,14 @@ fn cli(app: &AppHandle, program: &'static str) -> Option<PathBuf> {
     let found = found.or_else(|| shell_lookup(program));
     CLIS.lock().unwrap().insert(program, (found.clone(), Instant::now()));
     found
+}
+
+/// A folder under home where a tool's own install script puts it, when
+/// that is not ~/.local/bin: OpenCode's (opencode.ai/install, V1 and V2:
+/// INSTALL_DIR=$HOME/.opencode/bin), which a `--no-modify-path` install
+/// leaves off the login shell's PATH.
+pub(crate) fn own_bin_dir(program: &str) -> Option<&'static str> {
+    (program == "opencode").then_some(".opencode/bin")
 }
 
 /// A command's stdout if it succeeds within `limit`. No stdin, so nothing
@@ -1414,6 +1423,14 @@ fn other_terminate(_: &[Running]) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_is_also_looked_for_where_its_install_script_puts_it() {
+        assert_eq!(own_bin_dir("opencode"), Some(".opencode/bin"));
+        for other in ["claude", "codex", "pi", "cline", "droid"] {
+            assert_eq!(own_bin_dir(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn the_successor_is_a_new_process_not_one_already_seen() {
