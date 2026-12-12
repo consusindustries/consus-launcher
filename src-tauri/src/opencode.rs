@@ -1,16 +1,36 @@
-// OpenCode: an isolated config folder at ~/.opencode-consus-gateway, set
-// through OPENCODE_CONFIG_DIR, so the user's own ~/.config/opencode is never
-// touched.
+// OpenCode: the launcher's own config folder at ~/.opencode-consus-gateway,
+// set through OPENCODE_CONFIG_DIR. Checked against OpenCode 1.19.6 (tag
+// v1.19.6, the release users run), 2026-12-11.
+//
+// What OPENCODE_CONFIG_DIR does in 1.19.6: it adds a layer, it does not
+// replace the global one. Config is merged in this order, later wins
+// (packages/opencode/src/config/config.ts): the user's global
+// ~/.config/opencode (412-413), OPENCODE_CONFIG (415), project opencode.json
+// files (420-424), .opencode folders and OPENCODE_CONFIG_DIR (438-446),
+// OPENCODE_CONFIG_CONTENT (482-489), a signed-in OpenCode console org's
+// config (496-527), the managed folder (530-536), and on macOS the MDM plist
+// `ai.opencode.managed` (538-547). So the user's own global config is still
+// read beneath ours and never written; ours wins over it, and
+// enabled_providers = ["consus"] (provider.ts:1496-1497) limits OpenCode to
+// the Consus provider whatever else it names. 1.19.6 has no switch that
+// skips the global config.
 //
 // Docs checked: the Consus integration guide for OpenCode, including its
-//   Enterprise Rollout section (verified there against OpenCode 1.18), and
-//   the Consus portal's managed-config template
-//   (frontend/src/lib/deploy/templates/openCode.ts), whose shape this copies:
-//   the model rows (entry()), the start and background models
-//   (backgroundModel() in deploy/regime.ts). OpenCode's own source
-//   (packages/util/src/global.ts: OPENCODE_CONFIG_DIR replaces the global
-//   config folder; packages/core/src/model.ts: OPENCODE_DISABLE_FREE_MODELS),
-//   2026-12-11.
+//   Enterprise Rollout section, and the Consus portal's managed-config
+//   template (frontend/src/lib/deploy/templates/openCode.ts), whose shape
+//   this copies: the model rows (entry()), the start and background models
+//   (backgroundModel() in deploy/regime.ts). Schema keys we write, in
+//   1.19.6: share, autoupdate, enabled_providers, small_model
+//   (packages/core/src/v1/config/config.ts:57-77); model fields name,
+//   attachment, reasoning, tool_call, modalities, limit, cost
+//   (packages/core/src/v1/config/provider.ts); {env:VAR} substitution
+//   (packages/opencode/src/config/variable.ts:33-36). There is no
+//   OPENCODE_DISABLE_FREE_MODELS in 1.19.6; the free models belong to the
+//   `opencode` provider, which enabled_providers leaves out.
+//
+// Network (1.19.6): see the env in policy/launcher-policy.json and
+// seed_npm() below. Autoupdate is set by env as well as the file because
+// the update check reads only the global config (cli/upgrade.ts:22-23).
 //
 // The key: the provider's x-api-key is "{env:CONSUS_API_KEY}", as in the
 // guide, and the Terminal script fetches it from the keychain helper into
@@ -28,8 +48,8 @@
 // launch unless the org names a default.
 //
 // Why a file and not OPENCODE_CONFIG_CONTENT (Ollama's `ollama launch
-// opencode` passes its config inline that way): that layer outranks user
-// config (packages/core/src/config.ts:351), so OpenCode could not keep a
+// opencode` passes its config inline that way): that layer outranks this
+// folder (packages/opencode/src/config/config.ts:482), so OpenCode could not keep a
 // person's model pick, and the whole JSON would have to cross Terminal's
 // AppleScript and sh quoting. The managed config outranks both either way.
 //
@@ -181,7 +201,25 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
         doc.insert("small_model".into(), json!(format!("{PROVIDER}/{}", background(&list))));
     }
     write_object(&path, doc)?;
+    seed_npm(&profile_dir(home))?;
     Ok(true)
+}
+
+/// OpenCode 1.19.6 installs `@opencode-ai/plugin` from the npm registry
+/// into every config folder it reads, ours included, unless that folder
+/// already has `node_modules` and a package-lock.json listing the package
+/// (packages/opencode/src/config/config.ts:450-458, packages/core/src/npm.ts:147-195).
+/// The package only serves local plugins, which the launcher does not use,
+/// so an empty `node_modules` and a lock naming it keep that run offline.
+/// A folder OpenCode already filled is left alone.
+fn seed_npm(dir: &Path) -> Result<(), String> {
+    let modules = dir.join("node_modules");
+    if modules.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(&modules).map_err(|e| e.to_string())?;
+    let lock = json!({ "lockfileVersion": 3, "packages": { "": { "dependencies": { "@opencode-ai/plugin": "*" } } } });
+    fs::write(dir.join("package-lock.json"), lock.to_string()).map_err(|e| e.to_string())
 }
 
 /// Removes the launcher's provider, a Consus model or small model, and the
@@ -250,6 +288,9 @@ mod tests {
         assert_eq!(doc["enabled_providers"], json!(["consus"]));
         assert_eq!(doc["share"], "disabled");
         assert_eq!(doc["autoupdate"], false);
+        let dir = profile_dir(&home);
+        assert!(dir.join("node_modules").is_dir(), "seeded so OpenCode skips its npm install");
+        assert_eq!(read(&dir.join("package-lock.json"))["packages"][""]["dependencies"]["@opencode-ai/plugin"], "*");
         let p = &doc["provider"]["consus"];
         assert_eq!(p["npm"], "@ai-sdk/openai-compatible");
         assert_eq!(p["options"]["baseURL"], "https://api.consus.io/v1");

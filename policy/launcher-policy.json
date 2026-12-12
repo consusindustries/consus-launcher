@@ -303,6 +303,10 @@
         "autoupdate": false
       },
       "env": {
+        "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "1",
+        "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
         "OPENCODE_DISABLE_FREE_MODELS": "1"
       },
       "lock": {
@@ -314,11 +318,11 @@
         "note": "Settings in it cannot be overridden by user or project config. The portal's renders the key as {file:~/.consus/api_key}; the launcher still supplies CONSUS_API_KEY in the environment."
       },
       "readme": {
-        "telemetry": "Off: session sharing, auto-update, OpenCode's free models",
+        "telemetry": "Off: session sharing, auto-update and its update check, the model catalog fetch from models.opencode.ai, language-server downloads, OpenCode's free models",
         "web_search": "Only with an Exa key, which the launcher removes from its environment",
         "web_fetch": "Not restricted",
         "shell": "Not restricted: OpenCode has no sandbox",
-        "leaves_machine": "The provider package from npm, if this OpenCode does not bundle it",
+        "leaves_machine": "`ripgrep` from GitHub when its search tools first run, if `rg` is not installed; once per Mac, the `@opencode-ai/plugin` package from npm into the person's own `~/.config/opencode` (a package download, no content); the person's own OpenCode console sign-in, if any, fetches that organization's config",
         "lock": "Managed `opencode.json` from the portal"
       }
     },
@@ -327,15 +331,16 @@
       "file": "providers.json in the launcher's own Cline folder (CLINE_DIR), without the key, which Cline reads from OPENAI_API_KEY in its environment; plus that environment. Cline offers no lock.",
       "env": {
         "CLINE_TELEMETRY_DISABLED": "1",
-        "CLINE_NO_AUTO_UPDATE": "1"
+        "CLINE_NO_AUTO_UPDATE": "1",
+        "E2E_TEST": "true"
       },
       "lock": null,
       "readme": {
-        "telemetry": "Off: telemetry, auto-update",
+        "telemetry": "Off: telemetry, auto-update, feature flags (through `E2E_TEST=true`, Cline's only switch for them)",
         "web_search": "Not set by the launcher",
         "web_fetch": "Not restricted",
         "shell": "Not restricted: Cline has no sandbox",
-        "leaves_machine": "Nothing the launcher knows of",
+        "leaves_machine": "None found in Cline 3.0.76's source with these settings; not yet observed in a VM",
         "lock": "Cline offers no lock; a container or the network edge"
       }
     },

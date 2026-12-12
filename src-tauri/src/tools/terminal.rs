@@ -379,10 +379,10 @@ mod tests {
         let (work, helper, bin) = (p("/Users/x/Consus"), p("/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper"), p("/Users/x/.local/bin"));
         let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &policy_env("opencode"), &p("/Users/x/.local/bin/opencode"));
         assert!(s.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((OPENCODE|EXA)[A-Za-z0-9_]*)=\""), "{s}");
-        assert!(s.contains(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_FREE_MODELS=\"1\"; clear; exec \"/Users/x/.local/bin/opencode\""), "{s}");
+        assert!(s.contains(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\"; clear; exec \"/Users/x/.local/bin/opencode\""), "{s}");
         let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &policy_env("cline"), &p("/Users/x/.local/bin/cline"));
         assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
-        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_TELEMETRY_DISABLED=\"1\";"), "{c}");
+        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_TELEMETRY_DISABLED=\"1\" E2E_TEST=\"true\";"), "{c}");
         for script in [&s, &c] {
             assert!(!script.contains('\''), "nothing Terminal's quoting cannot carry: {script}");
         }
