@@ -332,11 +332,12 @@
       "env": {
         "CLINE_TELEMETRY_DISABLED": "1",
         "CLINE_NO_AUTO_UPDATE": "1",
+        "DO_NOT_TRACK": "1",
         "E2E_TEST": "true"
       },
       "lock": null,
       "readme": {
-        "telemetry": "Off: telemetry, auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release)",
+        "telemetry": "Off: telemetry (also `DO_NOT_TRACK=1` and `telemetryOptOut` in its settings), auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release), and the models.dev catalog at session start. Not off: the models.dev catalog at interactive start and in the model picker, which Cline 3.0.76 offers no setting for",
         "web_search": "Not set by the launcher",
         "web_fetch": "Not restricted",
         "shell": "Not restricted: Cline has no sandbox",

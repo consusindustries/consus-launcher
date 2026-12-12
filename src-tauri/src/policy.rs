@@ -733,7 +733,7 @@ mod tests {
         assert!(!p.codex_network_access(false) && p.codex_network_access(true));
         assert_eq!(p.pi_env(), [("PI_SKIP_VERSION_CHECK".to_string(), "1".to_string()), ("PI_TELEMETRY".to_string(), "0".to_string())], "sorted by name");
         let names = |id: &str| p.env_of(id).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
-        assert_eq!(names("cline"), ["CLINE_NO_AUTO_UPDATE", "CLINE_TELEMETRY_DISABLED", "E2E_TEST"]);
+        assert_eq!(names("cline"), ["CLINE_NO_AUTO_UPDATE", "CLINE_TELEMETRY_DISABLED", "DO_NOT_TRACK", "E2E_TEST"]);
         assert_eq!(
             names("opencode"),
             ["OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_LSP_DOWNLOAD", "OPENCODE_DISABLE_MODELS_FETCH"]

@@ -40,6 +40,29 @@
 // with CONSUS_API_KEY. Unlike Codex, Cline has no shell environment policy:
 // commands the agent runs inherit OPENAI_API_KEY.
 //
+// models.dev. Cline loads the public model catalog from
+// https://models.dev/api.json (DEFAULT_MODELS_CATALOG_URL,
+// sdk/packages/core/src/services/llms/provider-defaults.ts:116) whenever a
+// caller passes modelCatalog.loadLatestOnInit (provider-defaults.ts:953). The
+// hub's session start passes it only as a default under the provider's
+// stored modelCatalog (session-handlers.ts:462-465, merged with the stored
+// value winning at services/local-runtime-bootstrap.ts:197-201; key in the
+// schema at llms/provider-settings.ts:130-137,177), so the entry below
+// carries modelCatalog.loadLatestOnInit = false. Cline 3.0.76 has no switch
+// for the other callers, which hard-code it: interactive start
+// (apps/cli/src/main.ts:1017-1028), the model picker
+// (tui/hooks/use-model-selector.tsx:63-70, 310-318), onboarding
+// (tui/views/onboarding/controller.ts:276-283) and the provider list
+// (services/providers/local-provider-service.ts:189-197). Those still fetch
+// it: no env variable, file cache (the cache is in memory,
+// provider-defaults.ts:121,863) or URL setting reaches them.
+//
+// Telemetry: besides CLINE_TELEMETRY_DISABLED and DO_NOT_TRACK in the
+// environment (both read at core/src/services/global-settings.ts:230-238),
+// the launcher sets telemetryOptOut in <data>/settings/global-settings.json
+// (shared/src/storage/paths.ts:439), merged into the file's other keys, and
+// takes it out at sign-out only if it put it there (OPT_OUT_MARKER).
+//
 // Connectors (later): Cline's MCP servers live in a separate file,
 // <data>/settings/cline_mcp_settings.json (override with
 // CLINE_MCP_SETTINGS_PATH); a connector writer would own entries there,
@@ -58,6 +81,8 @@ pub const PROFILE_DIR: &str = ".cline-consus-gateway";
 /// stores it under this id).
 const PROVIDER: &str = "openai-compatible";
 const TOKEN_SOURCES: [&str; 3] = ["manual", "oauth", "migration"];
+/// Present when the launcher, not the person, set telemetryOptOut.
+const OPT_OUT_MARKER: &str = ".consus-telemetry-opt-out";
 
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
@@ -69,6 +94,52 @@ fn settings_dir(home: &Path) -> PathBuf {
 
 fn providers_path(home: &Path) -> PathBuf {
     settings_dir(home).join("providers.json")
+}
+
+fn global_settings_path(home: &Path) -> PathBuf {
+    settings_dir(home).join("global-settings.json")
+}
+
+/// global-settings.json as an object; None for a file that is not one
+/// (left alone: Cline reads such a file as its defaults).
+fn read_global(path: &Path) -> Option<Map<String, Value>> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
+        Err(_) => None,
+        Ok(t) if t.trim().is_empty() => Some(Map::new()),
+        Ok(t) => match serde_json::from_str::<Value>(&t) {
+            Ok(Value::Object(o)) => Some(o),
+            _ => None,
+        },
+    }
+}
+
+/// Sets telemetryOptOut, keeping every other key; marks it as the
+/// launcher's unless the person had already set it.
+fn opt_out_of_telemetry(home: &Path) -> Result<(), String> {
+    let path = global_settings_path(home);
+    let Some(mut doc) = read_global(&path) else { return Ok(()) };
+    if doc.get("telemetryOptOut") == Some(&json!(true)) {
+        return Ok(());
+    }
+    doc.insert("telemetryOptOut".into(), json!(true));
+    write_object(&path, doc)?;
+    fs::write(settings_dir(home).join(OPT_OUT_MARKER), "").map_err(|e| e.to_string())
+}
+
+/// Takes out telemetryOptOut only if the launcher set it.
+fn undo_telemetry_opt_out(home: &Path) -> Result<(), String> {
+    let marker = settings_dir(home).join(OPT_OUT_MARKER);
+    if !marker.exists() {
+        return Ok(());
+    }
+    let path = global_settings_path(home);
+    if let Some(mut doc) = read_global(&path) {
+        if doc.remove("telemetryOptOut").is_some() {
+            write_object(&path, doc)?;
+        }
+    }
+    fs::remove_file(&marker).map_err(|e| e.to_string())
 }
 
 fn no_models_message(t: &Target) -> String {
@@ -202,6 +273,8 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     settings.insert("baseUrl".into(), json!(t.v1()));
     // A saved key wins over OPENAI_API_KEY; the key lives in the keychain.
     settings.remove("apiKey");
+    // Read by the hub's session start only (see the top of this file).
+    settings.insert("modelCatalog".into(), json!({ "loadLatestOnInit": false }));
     let token_source = entry.get("tokenSource").cloned().unwrap_or_else(|| json!("manual"));
     entry.insert("settings".into(), Value::Object(settings));
     entry.insert("updatedAt".into(), json!(now_iso()));
@@ -210,12 +283,14 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     doc.insert("lastUsedProvider".into(), json!(PROVIDER));
 
     fs::create_dir_all(settings_dir(home)).map_err(|e| e.to_string())?;
-    write_object(&path, doc)
+    write_object(&path, doc)?;
+    opt_out_of_telemetry(home)
 }
 
 /// Removes the launcher's provider entry (and lastUsedProvider when it names
 /// it); leaves every other provider and the profile folder with its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
+    undo_telemetry_opt_out(home)?;
     let path = providers_path(home);
     let mut doc = read_providers(&path)?;
     let removed = doc.get_mut("providers").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
@@ -259,7 +334,7 @@ mod tests {
         assert_eq!(doc["lastUsedProvider"], "openai-compatible");
         assert_eq!(doc["modes"], json!({}));
         let e = &doc["providers"]["openai-compatible"];
-        assert_eq!(e["settings"], json!({ "provider": "openai-compatible", "model": "claude-opus-5-5:itar", "baseUrl": "https://api.consus.io/v1" }));
+        assert_eq!(e["settings"], json!({ "provider": "openai-compatible", "model": "claude-opus-5-5:itar", "baseUrl": "https://api.consus.io/v1", "modelCatalog": { "loadLatestOnInit": false } }));
         assert_eq!(e["tokenSource"], "manual");
         assert!(iso_utc(e["updatedAt"].as_str().unwrap()));
         assert!(!fs::read_to_string(providers_path(&home)).unwrap().contains("apiKey"), "no key on disk");
@@ -355,5 +430,30 @@ mod tests {
         assert_eq!(iso_at(951_782_400, 5), "2000-02-29T00:00:00.005Z");
         assert!(iso_utc("2026-10-06T18:08:54Z") && iso_utc("2026-10-06T18:08:54.038Z"));
         assert!(!iso_utc("2026-10-06T18:08:54.Z") && !iso_utc("2026-10-06T18:08:54+00:00"));
+    }
+
+    #[test]
+    fn opts_out_of_telemetry_and_undoes_only_its_own() {
+        let home = temp_home("telemetry");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        fs::write(global_settings_path(&home), r#"{ "tuiTheme": "dark" }"#).unwrap();
+        write_config(&home, &models, &Target::default()).unwrap();
+        assert_eq!(read(&global_settings_path(&home)), json!({ "tuiTheme": "dark", "telemetryOptOut": true }));
+        write_config(&home, &models, &Target::default()).unwrap();
+        remove_config(&home).unwrap();
+        assert_eq!(read(&global_settings_path(&home)), json!({ "tuiTheme": "dark" }));
+
+        // The person's own opt-out stays at sign-out.
+        fs::write(global_settings_path(&home), r#"{ "telemetryOptOut": true }"#).unwrap();
+        write_config(&home, &models, &Target::default()).unwrap();
+        remove_config(&home).unwrap();
+        assert_eq!(read(&global_settings_path(&home)), json!({ "telemetryOptOut": true }));
+
+        // A file that is not a JSON object is left as it is.
+        fs::write(global_settings_path(&home), "[1]").unwrap();
+        write_config(&home, &models, &Target::default()).unwrap();
+        assert_eq!(fs::read_to_string(global_settings_path(&home)).unwrap(), "[1]");
+        let _ = fs::remove_dir_all(&home);
     }
 }
