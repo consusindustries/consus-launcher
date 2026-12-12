@@ -28,9 +28,9 @@ Options: `--net-sample` lists the tool's connections (no sudo), `--capture` adds
 | reply (a) | The marker came back: the request went to the gateway and the answer reached the person |
 | gateway (b) | Every chat request carried the API key in the header the tool must use (`x-api-key` for OpenCode, `Authorization: Bearer` for Cline) and not the other, asked the configured model (OpenCode also asks its small model for a title), and did not loop |
 | key on disk (c) | The fake API key is in no file under the temp folder: home, profile, `TMPDIR`, gateway log, tool output (searched as UTF-8 and UTF-16) |
-| processes (d) | No process the tool started is left running (the tool's process tree, sampled during the run; only those are ended) |
+| processes (d) | No process the tool started is left running: the tool's process tree, sampled during the run, and anything whose command line names the temp folder; and no Cline hub record in the profile. Only those processes are ended |
 | files in profile (e) | Every file the tool created in the home is inside its profile, apart from the known exceptions below |
-| own folders (f) | The person's own tool folders (`~/.config/opencode`, `~/.local/share/opencode`, `~/.cline`, the Launcher profiles and others) are unchanged, by modification time and size |
+| own folders (f) | The person's own tool folders (`~/.config/opencode`, `~/.local/share/opencode`, `~/.cline`, the Launcher profiles and others) are unchanged, by modification time and size. The person's own OpenCode running meanwhile (for example the desktop app's engine, which writes its database every few minutes) makes this fail without the harness being at fault; the row names the folder |
 | network | Optional. Every host the tool reached is the gateway on loopback or on the allowlist: `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` (ripgrep, grammars), `models.dev`, `api.cline.bot` (interactive Cline), `registry.npmjs.org` (OpenCode 1.x's plugin) |
 
 Known exceptions to (e), each documented in the VM runs or found by this harness:
@@ -43,13 +43,15 @@ Known exceptions to (e), each documented in the VM runs or found by this harness
 
 ## Network check
 
-`--net-sample` samples the tool's process tree's TCP connections (`lsof` on macOS, `Get-NetTCPConnection` on Windows) and names them by resolving the allowlisted hosts. It needs no sudo and can miss a short connection; the gateway log is the authority for gateway traffic.
+`--net-sample` samples the tool's process tree's TCP connections (`lsof` on macOS, `Get-NetTCPConnection` on Windows) and names them by resolving the allowlisted hosts itself (so the harness makes those DNS lookups). It needs no sudo and can miss a short connection; a CDN that answers the tool and the harness with different addresses shows as an unknown address and fails. The gateway log is the authority for gateway traffic.
 
-`--capture` adds a packet capture and refuses to run unless `CI=true`. On macOS it runs `sudo -n tcpdump -k NP -i pktap` for DNS and TCP SYNs, attributed per process, as the VM runs did; GitHub's runners have passwordless sudo. On Windows it adds the DNS client cache before and after (any process's lookups, listed for information). Never use it on a person's Mac.
+`--capture` adds a packet capture and refuses to run unless `CI=true`. On macOS it runs `sudo -n tcpdump -k NP -i pktap,lo0,en0` for DNS and TCP SYNs, attributed per process, as the VM runs did; GitHub's runners have passwordless sudo. A "capture works" row fails unless the capture saw the tool's own connection to the gateway, so an empty capture cannot pass. On Windows it adds the DNS client cache before and after (any process's lookups, listed for information). Never use it on a person's Mac.
 
 ## In CI
 
 `.github/workflows/e2e.yml` runs on pull requests and by hand, on `macos-latest` and `windows-latest`, for OpenCode 1.19.6 (`opencode-ai`), OpenCode 2.5.1 (`@opencode/cli`) and Cline 3.0.76 (`cline`), each installed by pinned version with npm into its own prefix without install scripts, plus OpenCode Desktop's check-only mode on macOS. It builds the entry point once, runs the harness with `--capture`, and keeps the temp folder as an artifact for a week. Fake API key only; no repository secrets.
+
+On Windows the environment comes from the same entry point, which reads it from the macOS Terminal script; the Launcher's Windows launch (`tools/win.rs`) builds the same variables from the same functions in its own code, so a change only there is not caught.
 
 What CI cannot check: the interactive TUIs (start screens, model pickers and what they fetch), OpenCode Desktop and the other GUI apps, the Launcher binary itself (its keychain helper, Terminal window, sign out), the real gateway, and Windows ARM64 (the runners are x64).
 

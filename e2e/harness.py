@@ -196,10 +196,11 @@ class Capture:
 
     def start(self):
         if MAC:
-            f = open(self.out / "capture.txt", "w")
+            f, err = open(self.out / "capture.txt", "w"), open(self.out / "capture-stderr.txt", "w")
             filt = "(udp port 53) or (tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-ack == 0)"
-            self.proc = subprocess.Popen(["sudo", "-n", "tcpdump", "-n", "-l", "-k", "NP", "-i", "pktap", filt],
-                                         stdout=f, stderr=subprocess.DEVNULL)
+            # lo0 so the gateway connection shows: the positive control.
+            self.proc = subprocess.Popen(["sudo", "-n", "tcpdump", "-n", "-l", "-k", "NP", "-i", "pktap,lo0,en0", filt],
+                                         stdout=f, stderr=err)
             time.sleep(2)
         elif WINDOWS:
             self.dns_before = self.dns_cache()
@@ -210,31 +211,48 @@ class Capture:
         return {tuple(l.split()[:2]) for l in text.splitlines() if len(l.split()) >= 2}
 
     def stop(self):
-        """Returns ({ip: name}, {(pid, ip, port)} SYNs, names looked up)."""
+        """Returns ({ip: name}, {(pid, ip, port)} SYNs, {(pid, name)} lookups)."""
         if MAC and self.proc:
             time.sleep(2)
             subprocess.run(["sudo", "-n", "kill", str(self.proc.pid)], capture_output=True)
             self.proc.wait(timeout=10)
-            ip2name, syns, names = {}, set(), set()
-            for line in open(self.out / "capture.txt", errors="replace"):
-                q = re.search(r"\? (\S+?)\.? ", line)
-                who = re.search(r"\(e?proc [^:]*:(\d+)", line)
-                if q and who and " > " in line and ".53: " in line:
-                    names.add((int(who.group(1)), q.group(1).rstrip(".")))
-                ans = re.search(r"q: \S+\? (\S+?)\.? ", line)
-                if ans:
-                    for ip in re.findall(r" A (\d+\.\d+\.\d+\.\d+)", line) + re.findall(r" AAAA ([0-9a-f:]+)", line):
-                        ip2name[ip] = ans.group(1)
-                s = re.search(r"proc [^:]*:(\d+).*?> ([0-9a-f.:]+)\.(\d+): Flags \[S", line)
-                if s:
-                    syns.add((int(s.group(1)), s.group(2), s.group(3)))
-            return ip2name, syns, names
+            with open(self.out / "capture.txt", errors="replace") as f:
+                return parse_capture(f)
         if WINDOWS:
             after = self.dns_cache()
             new = after - self.dns_before
             # The cache has no process: every name the machine looked up.
             return {d: e for e, d in new}, set(), {(None, e) for e, _ in new}
         return {}, set(), set()
+
+
+def parse_capture(lines):
+    """tcpdump -n -k NP text: ({ip: name}, {(pid, ip, port)} SYNs,
+    {(pid, name)} lookups). An answer carries no name in this format, so it
+    is paired with its query by DNS id; the asking process is the eproc
+    (proc is mDNSResponder). Checked on the VM runs' captures."""
+    qname, ip2name, syns, names = {}, {}, set(), set()
+    for line in lines:
+        tag = re.search(r"\(proc [^:]*:(\d+)(?:, eproc [^:]*:(\d+))?", line)
+        if not tag:
+            continue
+        proc, eproc = int(tag.group(1)), int(tag.group(2)) if tag.group(2) else None
+        q = re.search(r"\.53: (\d+)\+?(?: \[[^\]]*\])* \S+\? (\S+?)\.? \(", line)
+        if q:
+            qname[q.group(1)] = q.group(2)
+            names.add((eproc or proc, q.group(2)))
+            continue
+        a = re.search(r"\.53 > \S+: (\d+)\S* \d+/\d+/\d+ (.*)$", line)
+        if a:
+            name = qname.get(a.group(1))
+            if name:
+                for ip in re.findall(r"\bA (\d+\.\d+\.\d+\.\d+)", a.group(2)) + re.findall(r"\bAAAA ([0-9a-f:]+)", a.group(2)):
+                    ip2name[ip] = name
+            continue
+        sy = re.search(r" > ([0-9a-f.:]+)\.(\d+): Flags \[S", line)
+        if sy:
+            syns.add((proc, sy.group(1), sy.group(2)))
+    return ip2name, syns, names
 
 
 def allow_ips():
@@ -508,6 +526,9 @@ def main():
                 res.add("entry point", False, f"cargo test e2e_profile failed (see {out / 'entry.txt'})")
                 return
             launch = json.loads(launch_file.read_text())
+            if not launch.get("wrote_config"):
+                res.add("config", False, "this machine has OpenCode's managed config, so the Launcher writes no opencode.json and the tool would follow that file; not run")
+                return
             check_config(launch, res)
             profile, work = Path(launch["profile"]), Path(launch["workdir"])
 
@@ -523,11 +544,11 @@ def main():
             # 3. the tool, non-interactive, from the Launcher's environment only
             tool_bin = find_bin(a.tool)
             env = tool_env(launch, root, tool_bin)
+            before = walk(home)
             ver = subprocess.run(command(a.tool, tool_bin, ["--version"]), cwd=work, env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, errors="replace", timeout=60)
             version = (ver.stdout.strip() or ver.stderr.strip()).splitlines()[-1:] or ["?"]
             state["title"] += f", {tool_bin.name} {version[0]}"
-            before = walk(home)
             cap = Capture(out) if a.capture else None
             if cap:
                 cap.start()
@@ -567,6 +588,14 @@ def main():
             res.add("key on disk (c)", not hits, "fake key in no file under the temp root" if not hits else "fake key in: " + ", ".join(rel(p, root) for p in hits))
 
             # (d) nothing left running
+            # Also anything still naming the temp folder (a detached daemon),
+            # and a Cline hub record, which means a hub was started.
+            for pid, (_, c) in processes().items():
+                if str(root) in c and pid != os.getpid() and "fake_gateway" not in c and pid not in left:
+                    left[pid] = c
+                    kill(pid)
+            if (profile / "data" / "locks" / "hub" / "production.json").exists():
+                left[-1] = "a Cline hub record in the profile"
             res.add("processes (d)", not left, "no tool process left" if not left else
                     f"{len(left)} left and ended: " + "; ".join(c[:80] for c in left.values()))
 
@@ -579,6 +608,8 @@ def main():
                 if str(p) == str(profile) or str(p).startswith(str(profile) + os.sep):
                     continue
                 hit = next((k for k, _ in KNOWN_OUTSIDE if (r_ + "/").startswith(k)), None)
+                if not hit and any(k.startswith(r_ + "/") for k, _ in KNOWN_OUTSIDE):
+                    continue  # a parent folder of a known exception
                 if hit:
                     known.setdefault(hit, 0)
                     known[hit] += 1
@@ -602,6 +633,11 @@ def main():
                 outside = [n for n in named if not host_allowed(n) and not is_loopback(n)]
                 machine = sorted({n for pid, n in names if pid is None} - set(named))
                 extra = f"; looked up on the machine meanwhile (any process): {', '.join(machine[:10])}" if machine else ""
+                if a.capture and MAC:
+                    port = port_file.read_text().strip()
+                    seen_gw = any(pid in w.seen and is_loopback(ip) and p_ == port for pid, ip, p_ in syns)
+                    res.add("capture works", seen_gw, "the capture saw the tool connect to the gateway" if seen_gw else
+                            "the capture did not see the gateway connection, so it proves nothing (see out/capture-stderr.txt)")
                 res.add("network", not outside, ("only the gateway on loopback" if not named else "reached: " + ", ".join(named)) + extra if not outside else
                         "not on the allowlist: " + ", ".join(outside))
 
