@@ -57,14 +57,20 @@
 // Windows start (no shell probe there, environment.ts:47-51), so the engine
 // would always register as the person's own service.
 //
-// Shared with the person's own OpenCode Desktop: the app's Electron
-// userData (~/Library/Application Support/ai.opencode.desktop: window state,
-// unsent drafts, its "keep running" choice, its staged CLI). The app has no
-// supported switch for another one (OPENCODE_DESKTOP_USER_DATA works only in
-// debug builds, OPENCODE_DESKTOP_TEST_ROOT is a test hook:
-// lifecycle/configure.ts:51-60, 82-101). Sessions, config, provider list
-// and history are the launcher's. As for Claude Desktop, an instance the
-// person has open is asked to quit first.
+// The app's own data (Electron userData and sessionData: window state,
+// drafts, its staged CLI, and Chromium's HTTP cache) goes in the profile too,
+// through OPENCODE_DESKTOP_TEST_ROOT = <profile>, the one switch the release
+// build honours (lifecycle/configure.ts:51-60, 82-101; it is meant for
+// OpenCode's own tests, so it is checked on each version bump). It sets
+// userData = <profile>/desktop, sessionData = <profile>/session and
+// XDG_DATA/CONFIG/CACHE/STATE_HOME = <profile>/data, /config, /cache, /state
+// (the last the same folder as below). It is needed for the key: the window
+// fetches the engine's /api/provider, whose answer carries the provider's
+// headers with the key filled in, and Chromium keeps that answer in its HTTP
+// cache under sessionData (seen 2026-12-11, real gateway, OpenCode 2.5.1, in
+// ~/Library/Application Support/ai.opencode.desktop/Cache before this
+// switch). Sign out deletes <profile>/session. Without the switch that cache
+// was the person's own OpenCode Desktop's.
 //
 // Config: the same opencode.json as the CLI tile, written by
 // opencode::write_file (provider, models, `permission` for web fetch and
@@ -108,6 +114,12 @@ fn service_config_path(home: &Path) -> PathBuf {
     profile_dir(home).join("service.json")
 }
 
+/// The app's Chromium session data, HTTP cache included, which can hold the
+/// engine's answers with the key in them: deleted at sign out.
+fn session_dir(home: &Path) -> PathBuf {
+    profile_dir(home).join("session")
+}
+
 fn state_dir(home: &Path) -> PathBuf {
     profile_dir(home).join("state")
 }
@@ -136,6 +148,7 @@ pub fn profile_env(home: &Path) -> Vec<(&'static str, PathBuf)> {
         ("OPENCODE_CONFIG_DIR", profile_dir(home)),
         ("OPENCODE_DB", db_path(home)),
         ("XDG_STATE_HOME", state_dir(home)),
+        ("OPENCODE_DESKTOP_TEST_ROOT", profile_dir(home)),
     ]
 }
 
@@ -158,8 +171,14 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
 }
 
 /// Removes the launcher's keys from the profile's opencode.json and its port
-/// from service.json; leaves the rest, including the profile and history.
+/// from service.json, and deletes the app's session data (its HTTP cache can
+/// hold the key); leaves the rest, including the profile and history.
 pub fn remove_config(home: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(session_dir(home)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", session_dir(home).display())),
+    }
     opencode::unset_service_key(&service_config_path(home), "port")?;
     opencode::remove_file(&config_path(home))
 }
@@ -191,10 +210,11 @@ pub fn is_engine_command(cmd: &str) -> bool {
         && words.contains(&"--service")
 }
 
-/// Whether that engine was started by the desktop app (its staged copy under
-/// ai.opencode.desktop's userData), not the person's own `opencode`.
+/// Whether that engine was started by the launcher's desktop app: its staged
+/// copy under the profile's userData (<profile>/desktop/cli/), never the
+/// person's own app's or `opencode`.
 pub fn is_app_engine_command(cmd: &str) -> bool {
-    is_engine_command(cmd) && cmd.contains("/ai.opencode.desktop/cli/")
+    is_engine_command(cmd) && cmd.contains(&format!("/{PROFILE_DIR}/desktop/cli/"))
 }
 
 #[cfg(test)]
@@ -233,7 +253,12 @@ mod tests {
         assert_eq!(read(&p)["permission"], json!({ "websearch": "deny" }));
         assert!(!home.join(".opencode-consus-gateway").exists(), "the CLI tile's profile is not touched");
         assert!(state_dir(&home).is_dir());
+        // The app's HTTP cache, which can hold the key, goes at sign out.
+        fs::create_dir_all(session_dir(&home).join("Cache/Cache_Data")).unwrap();
+        fs::write(session_dir(&home).join("Cache/Cache_Data/x_0"), "cached /api/provider").unwrap();
 
+        remove_config(&home).unwrap();
+        assert!(!session_dir(&home).exists(), "the app's session data, HTTP cache included, is gone");
         remove_config(&home).unwrap();
         let doc = read(&p);
         assert!(doc["provider"].get("consus").is_none() && doc.get("model").is_none() && doc.get("permission").is_none());
@@ -250,6 +275,9 @@ mod tests {
         assert_eq!(get("OPENCODE_DB"), Path::new("/Users/x/.opencode-desktop-consus-gateway/opencode.db"));
         assert_eq!(get("XDG_STATE_HOME"), Path::new("/Users/x/.opencode-desktop-consus-gateway/state"));
         assert_eq!(registration_path(home), Path::new("/Users/x/.opencode-desktop-consus-gateway/state/opencode/service.json"));
+        // The app's own data root: its state folder is the same one.
+        assert_eq!(get("OPENCODE_DESKTOP_TEST_ROOT"), profile_dir(home));
+        assert_eq!(get("OPENCODE_DESKTOP_TEST_ROOT").join("state"), get("XDG_STATE_HOME"));
         assert!(env.iter().all(|(_, p)| p.starts_with(profile_dir(home))));
         assert_ne!(PORT, 0xC0DE, "never the person's service port");
         assert_ne!(db_path(home), opencode::db_path(home), "not the CLI tile's database either");
@@ -298,8 +326,10 @@ mod tests {
         forget_registration(&home);
         assert_eq!(registered_pid(&registration_path(&home)), None);
 
-        let staged = "/Users/x/Library/Application Support/ai.opencode.desktop/cli/2.5.1-arm64/opencode-cli serve --service";
+        let staged = "/Users/x/.opencode-desktop-consus-gateway/desktop/cli/2.5.1-arm64/opencode-cli serve --service";
         assert!(is_engine_command(staged) && is_app_engine_command(staged));
+        let persons_app = "/Users/x/Library/Application Support/ai.opencode.desktop/cli/2.5.1-arm64/opencode-cli serve --service";
+        assert!(is_engine_command(persons_app) && !is_app_engine_command(persons_app), "the person's own OpenCode Desktop");
         assert!(is_engine_command("/Applications/OpenCode.app/Contents/Resources/opencode-cli serve --service"));
         assert!(!is_app_engine_command("/Users/x/.opencode/bin/opencode-cli serve --service"), "the person's own install");
         assert!(!is_engine_command("/opt/homebrew/bin/opencode serve --service"), "the person's own CLI");
