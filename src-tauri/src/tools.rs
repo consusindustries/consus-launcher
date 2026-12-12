@@ -991,6 +991,9 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
 
     // The app's own output is not the launcher's to read or keep.
     let mut cmd = Command::new(&bin);
+    if t == Tool::OpenCodeDesktop {
+        cmd.args(opencode_desktop::APP_ARGS);
+    }
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     // The launcher's own Claude session must not leak into either app, and
     // ChatGPT's embedded Codex must not read another home or endpoint.

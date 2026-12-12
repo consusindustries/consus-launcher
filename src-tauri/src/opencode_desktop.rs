@@ -76,10 +76,11 @@
 // opencode::write_file (provider, models, `permission` for web fetch and
 // search, share off, allowlist), with the key header "{env:CONSUS_API_KEY}",
 // resolved in the engine's memory from its environment
-// (core/src/config/variable.ts). No config file holds the key, but while
-// the app is open the key is on disk in one place: Chromium's HTTP cache of
-// the engine's /api/provider answer, in <profile>/session (seen 2026-12-11,
-// real gateway). Sign out deletes that folder.
+// (core/src/config/variable.ts). No config file holds the key. The engine's
+// /api/provider and /api/model answers carry it in clear, and Chromium kept
+// them in its HTTP cache (seen 2026-12-11, real gateway), so the app starts
+// with APP_ARGS (no HTTP cache); sign out also deletes <profile>/session in
+// case a later version writes it anyway.
 //
 // The lock: OpenCode's managed config (the CLI's lock path; the engine reads
 // the same system folder, core/src/config/discovery.ts:28-39) makes the tile
@@ -103,6 +104,12 @@ pub const NAME: &str = "OpenCode Desktop";
 /// The engine's port: 0xC0E5, beside the default service's 0xC0DE (49374)
 /// and the local channel's 0xC0DF, so it never takes the person's.
 pub const PORT: u16 = 0xC0E5;
+/// Chromium's switch for no HTTP cache, so the engine's answers that carry
+/// the key (/api/provider, /api/model) are never written to disk. The app
+/// reads its arguments only for opencode:// links (lifecycle/launch-links.ts),
+/// so the switch reaches Chromium and nothing else (checked 2026-12-11: 16
+/// cache files without it, none with it).
+pub const APP_ARGS: &[&str] = &["--disable-http-cache"];
 
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
@@ -303,6 +310,7 @@ mod tests {
         // The app's own data root: its state folder is the same one.
         assert_eq!(get("OPENCODE_DESKTOP_TEST_ROOT"), profile_dir(home));
         assert_eq!(get("OPENCODE_DESKTOP_TEST_ROOT").join("state"), get("XDG_STATE_HOME"));
+        assert!(APP_ARGS.contains(&"--disable-http-cache"), "the engine's answers carry the key: no HTTP cache");
         assert!(env.iter().all(|(_, p)| p.starts_with(profile_dir(home))));
         assert_ne!(PORT, 0xC0DE, "never the person's service port");
         assert_ne!(db_path(home), opencode::db_path(home), "not the CLI tile's database either");
