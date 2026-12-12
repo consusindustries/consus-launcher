@@ -18,9 +18,9 @@
 //                    fedramp-high+itar
 //   Tools            [tools] the tools shown, as an array or a
 //                    comma-separated string of: claude-desktop,
-//                    chatgpt-desktop, claude-code, codex-cli, pi, factory,
-//                    vscode; absent, every tool but Factory and VS Code,
-//                    which are opt-in
+//                    chatgpt-desktop, claude-code, codex-cli, pi, opencode,
+//                    cline, factory, vscode; absent, every tool but
+//                    OpenCode, Cline, Factory and VS Code, which are opt-in
 //   OrgName          [org_name] shown in the launcher's header
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
 //                    from the machine: off (default) or on
@@ -871,7 +871,7 @@ pub struct Values {
     pub endpoint: String,
     /// As people name it: "ITAR", "FedRAMP High + ITAR".
     pub level: String,
-    /// Launcher keys of the tools shown; None is every tool but Factory.
+    /// Launcher keys of the tools shown; None is every tool but the opt-in ones.
     pub tools: Option<Vec<String>>,
     pub web_access: bool,
     /// The connectors turned on, by name ("Slack"), then the org's own by

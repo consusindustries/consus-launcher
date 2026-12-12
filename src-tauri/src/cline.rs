@@ -57,22 +57,57 @@
 // it: no env variable, file cache (the cache is in memory,
 // provider-defaults.ts:121,863) or URL setting reaches them.
 //
-// Telemetry: besides CLINE_TELEMETRY_DISABLED and DO_NOT_TRACK in the
-// environment (both read at core/src/services/global-settings.ts:230-238),
-// the launcher sets telemetryOptOut in <data>/settings/global-settings.json
-// (shared/src/storage/paths.ts:439), merged into the file's other keys, and
-// takes it out at sign-out only if it put it there (OPT_OUT_MARKER).
+// global-settings.json (<data>/settings/global-settings.json,
+// shared/src/storage/paths.ts:439-444) is the person's file too: Cline's
+// own settings screen writes it. The launcher merges its values into the
+// file's other keys, records in MARKER what it added, and at sign-out (or
+// when the org's setting changes) takes out only that. Its values are the
+// policy document's:
+// - Telemetry: telemetryOptOut, besides CLINE_TELEMETRY_DISABLED and
+//   DO_NOT_TRACK in the environment (all three read at
+//   core/src/services/global-settings.ts:230-238).
+// - Web fetch: Cline's `fetch_web_content` tool fetches a URL from this
+//   machine (extensions/tools/executors/web-fetch.ts:98-150), is on in act
+//   and plan mode (presets.ts:29,49) and is approved without asking
+//   (apps/cli/src/runtime/tool-policies.ts:3-11). A name in `disabledTools`
+//   (schema, global-settings.ts:69) is taken out of every tool list a
+//   session builds (filterDisabledTools, global-settings.ts:509-517, at
+//   runtime/orchestration/runtime-builder.ts:98-103 and
+//   session-runtime-orchestrator.ts:177-182, and for spawned agents at
+//   runtime/host/local/spawn-tool.ts:146), so the model is never offered
+//   it. As Claude Code's WebFetch: there unless the org turns web access on.
+//   Cline 3.0.76 has no environment variable for it, and Cline reads a
+//   global-settings.json it cannot parse as its defaults (fetch on), so the
+//   launcher refuses to start Cline over one.
+// - Web search: Cline's `web_search` is a tool the model provider runs,
+//   added only for a provider that declares it (runtime-builder.ts:451-461);
+//   openai-compatible declares none (llms/src/providers/builtins.ts:812-824).
+//   `tools.web_search.enabled = false` (global-settings.ts:40-45,368-380)
+//   turns it off in the file as well, under either web-access value.
 //
 // The hub. Cline 3.0.76 runs sessions through a background "hub" daemon
 // when one is up, and starts one, detached, when none is
 // (spawnDetachedHubServer, sdk/packages/core/src/hub/daemon/index.ts:521-543:
 // detached, unref'd). It is not stopped when the CLI exits, and it inherits
 // the starting CLI's whole environment, OPENAI_API_KEY included (:481-495).
-// Interactive mode always uses it (backendMode "auto",
-// apps/cli/src/runtime/interactive/session-runtime.ts:167); non-interactive
-// runs stay local under CLINE_SESSION_BACKEND_MODE=local (runtime/host/
-// host.ts:17-31), which the policy sets. So an interactive run leaves a
-// process holding the key, and the next run would reuse it with that key.
+// Interactive mode uses it by default (backendMode "auto",
+// apps/cli/src/runtime/interactive/session-runtime.ts:167); so a plain
+// interactive run leaves a process holding the key, and the next run would
+// reuse it with that key. Two switches keep the launcher's Cline out of it.
+// CLINE_SESSION_BACKEND_MODE=local keeps non-interactive runs local
+// (runtime/host/host.ts:17-31). CLINE_SANDBOX=1 is what Cline's own
+// --data-dir sets ("isolated local state", apps/cli/src/main.ts:859-868):
+// it forces the local backend for interactive runs too and skips the
+// prewarm that starts a hub (session-runtime.ts:165-169,
+// apps/cli/src/session/session.ts:38-51, run-agent.ts:175), and it points
+// Cline's data folders at CLINE_SANDBOX_DATA_DIR
+// (apps/cli/src/utils/helpers.ts:573-605), which the launch sets to this
+// profile's own data folder, where they already are (data_dir below), so
+// nothing moves. It is not an operating-system sandbox, and its other
+// effect is that `--zen`, which hands a task to the hub, is refused
+// (run-zen.ts:33). Read in 3.0.76's source, not yet observed running, so
+// the launcher still stops a hub it finds, as below, in case one was
+// started anyway.
 // How a hub is found: the production CLI registers it in
 // <CLINE_DATA_DIR or CLINE_DIR/data>/locks/hub/production.json
 // (resolveProductionHubOwnerContext, hub/discovery/workspace.ts:38-45),
@@ -106,15 +141,22 @@ pub const PROFILE_DIR: &str = ".cline-consus-gateway";
 /// stores it under this id).
 const PROVIDER: &str = "openai-compatible";
 const TOKEN_SOURCES: [&str; 3] = ["manual", "oauth", "migration"];
-/// Present when the launcher, not the person, set telemetryOptOut.
-const OPT_OUT_MARKER: &str = ".consus-telemetry-opt-out";
+/// What the launcher, not the person, put in global-settings.json: the
+/// top-level keys, the names in `disabledTools`, and the names under `tools`.
+const MARKER: &str = ".consus-launcher.json";
 
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
 }
 
+/// Cline's data folder under CLINE_DIR, which the launch also names in
+/// CLINE_SANDBOX_DATA_DIR (see the hub above).
+pub fn data_dir(home: &Path) -> PathBuf {
+    profile_dir(home).join("data")
+}
+
 fn settings_dir(home: &Path) -> PathBuf {
-    profile_dir(home).join("data").join("settings")
+    data_dir(home).join("settings")
 }
 
 fn providers_path(home: &Path) -> PathBuf {
@@ -125,46 +167,145 @@ fn global_settings_path(home: &Path) -> PathBuf {
     settings_dir(home).join("global-settings.json")
 }
 
-/// global-settings.json as an object; None for a file that is not one
-/// (left alone: Cline reads such a file as its defaults).
-fn read_global(path: &Path) -> Option<Map<String, Value>> {
+/// global-settings.json as an object, empty when it is missing or blank.
+/// An error for anything else: Cline reads a file it cannot parse as its
+/// defaults, web fetch on, and would overwrite it on its next save.
+fn read_global(path: &Path) -> Result<Map<String, Value>, String> {
+    let refuse = || format!("{} is not a Cline settings file the launcher understands, so it was left as it is.", path.display());
     match fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
-        Err(_) => None,
-        Ok(t) if t.trim().is_empty() => Some(Map::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(t) if t.trim().is_empty() => Ok(Map::new()),
         Ok(t) => match serde_json::from_str::<Value>(&t) {
-            Ok(Value::Object(o)) => Some(o),
-            _ => None,
+            Ok(Value::Object(o)) => Ok(o),
+            _ => Err(refuse()),
         },
     }
 }
 
-/// Sets telemetryOptOut, keeping every other key; marks it as the
-/// launcher's unless the person had already set it.
-fn opt_out_of_telemetry(home: &Path) -> Result<(), String> {
-    let path = global_settings_path(home);
-    let Some(mut doc) = read_global(&path) else { return Ok(()) };
-    if doc.get("telemetryOptOut") == Some(&json!(true)) {
-        return Ok(());
-    }
-    doc.insert("telemetryOptOut".into(), json!(true));
-    write_object(&path, doc)?;
-    fs::write(settings_dir(home).join(OPT_OUT_MARKER), "").map_err(|e| e.to_string())
+/// What the launcher wants in global-settings.json: top-level keys, names
+/// in `disabledTools`, and entries under `tools`.
+#[derive(Default)]
+struct Wanted {
+    keys: Map<String, Value>,
+    disabled: Vec<String>,
+    tools: Map<String, Value>,
 }
 
-/// Takes out telemetryOptOut only if the launcher set it.
-fn undo_telemetry_opt_out(home: &Path) -> Result<(), String> {
-    let marker = settings_dir(home).join(OPT_OUT_MARKER);
-    if !marker.exists() {
-        return Ok(());
-    }
-    let path = global_settings_path(home);
-    if let Some(mut doc) = read_global(&path) {
-        if doc.remove("telemetryOptOut").is_some() {
-            write_object(&path, doc)?;
+/// The policy document's values for the org's web-access setting.
+fn wanted(web_access: bool) -> Wanted {
+    let policy = crate::policy::policy();
+    let (disabled, tools) = policy.cline_variant(web_access);
+    Wanted { keys: policy.cline_static(), disabled, tools }
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
+/// Brings `doc` to `want` and returns the new record of what the launcher
+/// added. A value the person already had is left unrecorded, so it stays
+/// theirs; one recorded in `mark` and no longer wanted is taken out.
+fn settle(doc: &mut Map<String, Value>, mark: &Map<String, Value>, want: &Wanted) -> Map<String, Value> {
+    let mut keys = strings(mark.get("keys"));
+    keys.retain(|k| want.keys.contains_key(k) || {
+        doc.remove(k);
+        false
+    });
+    for (k, v) in &want.keys {
+        if doc.get(k) != Some(v) {
+            doc.insert(k.clone(), v.clone());
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
         }
     }
-    fs::remove_file(&marker).map_err(|e| e.to_string())
+
+    let mut list = strings(doc.get("disabledTools"));
+    let mut disabled = strings(mark.get("disabledTools"));
+    disabled.retain(|n| want.disabled.contains(n) || {
+        list.retain(|x| x != n);
+        false
+    });
+    for n in &want.disabled {
+        if !list.contains(n) {
+            list.push(n.clone());
+            if !disabled.contains(n) {
+                disabled.push(n.clone());
+            }
+        }
+    }
+    if list.is_empty() {
+        doc.remove("disabledTools");
+    } else {
+        doc.insert("disabledTools".into(), json!(list));
+    }
+
+    let mut entries = doc.get("tools").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut tools = strings(mark.get("tools"));
+    tools.retain(|n| want.tools.contains_key(n) || {
+        entries.remove(n);
+        false
+    });
+    for (n, v) in &want.tools {
+        if entries.get(n) != Some(v) {
+            entries.insert(n.clone(), v.clone());
+            if !tools.contains(n) {
+                tools.push(n.clone());
+            }
+        }
+    }
+    if entries.is_empty() {
+        doc.remove("tools");
+    } else {
+        doc.insert("tools".into(), Value::Object(entries));
+    }
+
+    let mut out = Map::new();
+    for (k, names) in [("keys", keys), ("disabledTools", disabled), ("tools", tools)] {
+        if !names.is_empty() {
+            out.insert(k.into(), json!(names));
+        }
+    }
+    out
+}
+
+/// The launcher's record of what it added; empty when there is none.
+fn read_mark(home: &Path) -> Map<String, Value> {
+    fs::read_to_string(settings_dir(home).join(MARKER))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// Writes global-settings.json and the record, each only when it changed.
+/// The record goes first: a value recorded but not yet written is harmless,
+/// one written but not recorded would be left behind at sign-out.
+fn write_global(home: &Path, before: &Map<String, Value>, doc: Map<String, Value>, old: &Map<String, Value>, mark: Map<String, Value>) -> Result<(), String> {
+    let marker = settings_dir(home).join(MARKER);
+    if mark != *old && !mark.is_empty() {
+        write_object(&marker, mark.clone())?;
+    }
+    if doc != *before {
+        write_object(&global_settings_path(home), doc)?;
+    }
+    if mark.is_empty() && marker.exists() {
+        fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+    }
+    Ok(())
+}
+
+/// Takes out of global-settings.json only what the launcher added.
+fn undo_global(home: &Path) -> Result<(), String> {
+    let old = read_mark(home);
+    if old.is_empty() {
+        return Ok(());
+    }
+    let before = read_global(&global_settings_path(home))?;
+    let mut doc = before.clone();
+    let mark = settle(&mut doc, &old, &Wanted::default());
+    write_global(home, &before, doc, &old, mark)
 }
 
 fn no_models_message(t: &Target) -> String {
@@ -269,8 +410,10 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
     let named = models::named(&list, t.models.as_ref()).map(|(id, _)| id.clone());
 
+    // Read both files before writing either, so a bad one changes nothing.
     let path = providers_path(home);
     let mut doc = read_providers(&path)?;
+    let global_before = read_global(&global_settings_path(home))?;
     if doc.is_empty() {
         // A new file follows Cline's own key order.
         doc.insert("version".into(), json!(1));
@@ -309,23 +452,28 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
 
     fs::create_dir_all(settings_dir(home)).map_err(|e| e.to_string())?;
     write_object(&path, doc)?;
-    opt_out_of_telemetry(home)
+    let old = read_mark(home);
+    let mut global = global_before.clone();
+    let mark = settle(&mut global, &old, &wanted(t.web_access));
+    write_global(home, &global_before, global, &old, mark)
 }
 
 /// Removes the launcher's provider entry (and lastUsedProvider when it names
-/// it); leaves every other provider and the profile folder with its sessions.
+/// it) and what it added to global-settings.json; leaves every other
+/// provider and setting, and the profile folder with its sessions. A file
+/// the launcher cannot read does not keep the other from being cleaned.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    undo_telemetry_opt_out(home)?;
+    let global = undo_global(home);
     let path = providers_path(home);
     let mut doc = read_providers(&path)?;
     let removed = doc.get_mut("providers").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
-    if !removed {
-        return Ok(());
+    if removed {
+        if doc.get("lastUsedProvider").and_then(Value::as_str) == Some(PROVIDER) {
+            doc.remove("lastUsedProvider");
+        }
+        write_object(&path, doc)?;
     }
-    if doc.get("lastUsedProvider").and_then(Value::as_str) == Some(PROVIDER) {
-        doc.remove("lastUsedProvider");
-    }
-    write_object(&path, doc)
+    global
 }
 
 /// The hub the launcher's Cline registered (see the note on the hub above).
@@ -338,7 +486,7 @@ pub struct Hub {
 }
 
 fn hub_record_path(home: &Path) -> PathBuf {
-    profile_dir(home).join("data").join("locks").join("hub").join("production.json")
+    data_dir(home).join("locks").join("hub").join("production.json")
 }
 
 /// Reads a hub record. Only a loopback hub with a token is one the launcher
@@ -516,24 +664,83 @@ mod tests {
     fn opts_out_of_telemetry_and_undoes_only_its_own() {
         let home = temp_home("telemetry");
         let models: Value = serde_json::from_str(MODELS).unwrap();
+        let on = Target { web_access: true, ..Target::default() };
         fs::create_dir_all(settings_dir(&home)).unwrap();
         fs::write(global_settings_path(&home), r#"{ "tuiTheme": "dark" }"#).unwrap();
-        write_config(&home, &models, &Target::default()).unwrap();
-        assert_eq!(read(&global_settings_path(&home)), json!({ "tuiTheme": "dark", "telemetryOptOut": true }));
-        write_config(&home, &models, &Target::default()).unwrap();
+        write_config(&home, &models, &on).unwrap();
+        assert_eq!(read(&global_settings_path(&home)), json!({ "tuiTheme": "dark", "telemetryOptOut": true, "tools": { "web_search": { "enabled": false } } }));
+        write_config(&home, &models, &on).unwrap();
         remove_config(&home).unwrap();
         assert_eq!(read(&global_settings_path(&home)), json!({ "tuiTheme": "dark" }));
+        assert!(!settings_dir(&home).join(MARKER).exists());
 
         // The person's own opt-out stays at sign-out.
         fs::write(global_settings_path(&home), r#"{ "telemetryOptOut": true }"#).unwrap();
-        write_config(&home, &models, &Target::default()).unwrap();
+        write_config(&home, &models, &on).unwrap();
         remove_config(&home).unwrap();
         assert_eq!(read(&global_settings_path(&home)), json!({ "telemetryOptOut": true }));
+        let _ = fs::remove_dir_all(&home);
+    }
 
-        // A file that is not a JSON object is left as it is.
-        fs::write(global_settings_path(&home), "[1]").unwrap();
+    #[test]
+    fn web_fetch_follows_web_access_and_web_search_stays_off() {
+        let home = temp_home("web");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let (off, on) = (Target::default(), Target { web_access: true, ..Target::default() });
+        let global = || read(&global_settings_path(&home));
+        let search_off = json!({ "web_search": { "enabled": false } });
+
+        // Closed by default, in a folder Cline has never used.
+        write_config(&home, &models, &off).unwrap();
+        assert_eq!(global(), json!({ "telemetryOptOut": true, "disabledTools": ["fetch_web_content"], "tools": search_off }));
+        // The org turns web access on: fetch comes back, search does not.
+        write_config(&home, &models, &on).unwrap();
+        assert_eq!(global(), json!({ "telemetryOptOut": true, "tools": search_off }));
+        // And off again; the person turning fetch back on in Cline's own
+        // settings lasts until the next launch.
+        write_config(&home, &models, &off).unwrap();
+        fs::write(global_settings_path(&home), r#"{ "telemetryOptOut": true, "tools": { "web_search": { "enabled": true } } }"#).unwrap();
+        write_config(&home, &models, &off).unwrap();
+        assert_eq!(global(), json!({ "telemetryOptOut": true, "disabledTools": ["fetch_web_content"], "tools": search_off }));
+        remove_config(&home).unwrap();
+        assert_eq!(global(), json!({}), "sign-out takes out everything the launcher added");
+
+        // The person's own choices are kept, on and at sign-out: a tool they
+        // disabled, fetch they disabled themselves, search they turned off.
+        let theirs = json!({ "disabledTools": ["editor", "fetch_web_content"], "tools": search_off, "tuiTheme": "dark" });
+        fs::write(global_settings_path(&home), theirs.to_string()).unwrap();
+        write_config(&home, &models, &off).unwrap();
+        write_config(&home, &models, &on).unwrap();
+        assert_eq!(global()["disabledTools"], json!(["editor", "fetch_web_content"]), "not the launcher's to re-enable");
+        remove_config(&home).unwrap();
+        assert_eq!(global(), theirs);
+
+        fs::write(global_settings_path(&home), r#"{ "disabledTools": ["editor"] }"#).unwrap();
+        write_config(&home, &models, &off).unwrap();
+        assert_eq!(global()["disabledTools"], json!(["editor", "fetch_web_content"]));
+        write_config(&home, &models, &on).unwrap();
+        assert_eq!(global()["disabledTools"], json!(["editor"]), "only the launcher's entry goes");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_settings_file_cline_would_read_as_defaults_changes_nothing() {
+        let home = temp_home("global-unreadable");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        for bad in ["[1]", "{ \"telemetryOptOut\": "] {
+            fs::write(global_settings_path(&home), bad).unwrap();
+            let err = write_config(&home, &models, &Target::default()).unwrap_err();
+            assert!(err.contains("not a Cline settings file"), "web fetch could not be turned off: {err}");
+            assert_eq!(fs::read_to_string(global_settings_path(&home)).unwrap(), bad);
+            assert!(!providers_path(&home).exists(), "neither file is written");
+        }
+        // At sign-out the provider entry still goes, and the error is reported.
+        fs::write(global_settings_path(&home), "{}").unwrap();
         write_config(&home, &models, &Target::default()).unwrap();
-        assert_eq!(fs::read_to_string(global_settings_path(&home)).unwrap(), "[1]");
+        fs::write(global_settings_path(&home), "[1]").unwrap();
+        assert!(remove_config(&home).is_err());
+        assert!(read(&providers_path(&home))["providers"].get("openai-compatible").is_none());
         let _ = fs::remove_dir_all(&home);
     }
 

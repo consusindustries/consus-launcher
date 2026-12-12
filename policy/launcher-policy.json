@@ -294,7 +294,7 @@
     },
     "opencode": {
       "name": "OpenCode",
-      "file": "opencode.json in the launcher's own config folder (OPENCODE_CONFIG_DIR), plus the environment of the OpenCode process; the lock is OpenCode's machine-wide managed config, which users cannot override: when it exists the launcher writes nothing for OpenCode.",
+      "file": "opencode.json in the launcher's own config folder (OPENCODE_CONFIG_DIR), plus the environment of the OpenCode process. In its `permission` object the launcher owns the keys by_web_access names and keeps the person's others. OpenCode reads this folder over the person's own ~/.config/opencode, not instead of it. The lock is OpenCode's machine-wide managed config, which users cannot override: when it exists the launcher writes nothing for OpenCode.",
       "settings": {
         "enabled_providers": [
           "consus"
@@ -309,18 +309,31 @@
         "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
         "OPENCODE_DISABLE_FREE_MODELS": "1"
       },
+      "by_web_access": {
+        "off": {
+          "permission": {
+            "webfetch": "deny",
+            "websearch": "deny"
+          }
+        },
+        "on": {
+          "permission": {
+            "websearch": "deny"
+          }
+        }
+      },
       "lock": {
         "kind": "managed-config",
         "paths": {
           "mac": "/Library/Application Support/opencode/opencode.json",
           "win": "C:\\ProgramData\\opencode\\opencode.json"
         },
-        "note": "Settings in it cannot be overridden by user or project config. The portal's renders the key as {file:~/.consus/api_key}; the launcher still supplies CONSUS_API_KEY in the environment."
+        "note": "Settings in it cannot be overridden by user or project config. It carries settings and the by_web_access variant the organization chose, as the launcher's file does. The portal's renders the key as {file:~/.consus/api_key}; the launcher still supplies CONSUS_API_KEY in the environment."
       },
       "readme": {
         "telemetry": "Off: session sharing, auto-update and its update check, the model catalog fetch from models.opencode.ai, language-server downloads, OpenCode's free models",
-        "web_search": "Only with an Exa key, which the launcher removes from its environment",
-        "web_fetch": "Not restricted",
+        "web_search": "Denied in the file; its Exa and Parallel switches are also removed from its environment",
+        "web_fetch": "None / any host",
         "shell": "Not restricted: OpenCode has no sandbox",
         "leaves_machine": "`ripgrep` from GitHub when its search tools first run, if `rg` is not installed; once per Mac, the `@opencode-ai/plugin` package from npm into the person's own `~/.config/opencode` (a package download, no content); the person's own OpenCode console sign-in, if any, fetches that organization's config",
         "lock": "Managed `opencode.json` from the portal"
@@ -328,19 +341,42 @@
     },
     "cline": {
       "name": "Cline CLI",
-      "file": "providers.json in the launcher's own Cline folder (CLINE_DIR), without the key, which Cline reads from OPENAI_API_KEY in its environment; plus that environment. Cline offers no lock.",
+      "file": "providers.json in the launcher's own Cline folder (CLINE_DIR), without the key, which Cline reads from OPENAI_API_KEY in its environment; global-settings.json beside it, which carries settings and by_web_access, merged into the person's other keys (the launcher records what it added and takes out only that); plus that environment, with CLINE_SANDBOX_DATA_DIR naming the folder's own data directory. Cline offers no lock.",
+      "settings": {
+        "telemetryOptOut": true
+      },
       "env": {
         "CLINE_TELEMETRY_DISABLED": "1",
         "CLINE_NO_AUTO_UPDATE": "1",
         "CLINE_SESSION_BACKEND_MODE": "local",
+        "CLINE_SANDBOX": "1",
         "DO_NOT_TRACK": "1",
         "E2E_TEST": "true"
+      },
+      "by_web_access": {
+        "off": {
+          "disabledTools": [
+            "fetch_web_content"
+          ],
+          "tools": {
+            "web_search": {
+              "enabled": false
+            }
+          }
+        },
+        "on": {
+          "tools": {
+            "web_search": {
+              "enabled": false
+            }
+          }
+        }
       },
       "lock": null,
       "readme": {
         "telemetry": "Off: telemetry (also `DO_NOT_TRACK=1` and `telemetryOptOut` in its settings), auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release), and the models.dev catalog at session start. Not off: the models.dev catalog at interactive start and in the model picker, which Cline 3.0.76 offers no setting for",
-        "web_search": "Not set by the launcher",
-        "web_fetch": "Not restricted",
+        "web_search": "Off in the file; Cline has no such tool on an OpenAI-compatible provider",
+        "web_fetch": "None / any host",
         "shell": "Not restricted: Cline has no sandbox",
         "leaves_machine": "The public model catalog from models.dev at interactive start and in the model picker (model names and prices; no prompts, code or key). Nothing else found in Cline 3.0.76's source with these settings; not yet observed in a VM",
         "lock": "Cline offers no lock; a container or the network edge"

@@ -173,7 +173,7 @@ impl Policy {
     }
 
     /// A tool that has web-access variants must have both; one that has
-    /// none (Pi) gets an empty map.
+    /// none (Pi, which has no web tool and no sandbox) gets an empty map.
     fn web(&self, id: &str, web_access: bool) -> &Map<String, Value> {
         static EMPTY: OnceLock<Map<String, Value>> = OnceLock::new();
         let variants = &self.base(id).by_web_access;
@@ -245,6 +245,41 @@ impl Policy {
     /// the models).
     pub fn opencode_static(&self) -> Map<String, Value> {
         self.tool("opencode").settings.clone()
+    }
+
+    /// OpenCode's `permission` keys for the org's web-access setting: web
+    /// search denied either way, web fetch denied unless the org turns web
+    /// access on.
+    pub fn opencode_permission(&self, web_access: bool) -> Map<String, Value> {
+        self.web("opencode", web_access).get("permission").and_then(Value::as_object).cloned().expect("the OpenCode variant sets permission")
+    }
+
+    /// Every `permission` key either OpenCode variant sets: the ones the
+    /// launcher owns in opencode.json.
+    pub fn opencode_owned_permissions(&self) -> Vec<String> {
+        let mut keys: Vec<String> = [false, true].into_iter().flat_map(|on| self.opencode_permission(on).into_iter().map(|(k, _)| k)).collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// Cline's static global-settings.json keys (telemetryOptOut).
+    pub fn cline_static(&self) -> Map<String, Value> {
+        self.tool("cline").settings.clone()
+    }
+
+    /// Cline's global-settings.json values that follow the org's web-access
+    /// setting: the names in `disabledTools` (its web fetch tool, unless web
+    /// access is on) and the entries under `tools` (web search off either
+    /// way).
+    pub fn cline_variant(&self, web_access: bool) -> (Vec<String>, Map<String, Value>) {
+        let v = self.web("cline", web_access);
+        let disabled = v
+            .get("disabledTools")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|n| n.as_str().expect("disabledTools holds tool names").to_string()).collect())
+            .unwrap_or_default();
+        (disabled, v.get("tools").and_then(Value::as_object).cloned().unwrap_or_default())
     }
 
     /// The environment of a terminal tool that has one (Pi, OpenCode, Cline),
@@ -733,7 +768,14 @@ mod tests {
         assert!(!p.codex_network_access(false) && p.codex_network_access(true));
         assert_eq!(p.pi_env(), [("PI_SKIP_VERSION_CHECK".to_string(), "1".to_string()), ("PI_TELEMETRY".to_string(), "0".to_string())], "sorted by name");
         let names = |id: &str| p.env_of(id).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
-        assert_eq!(names("cline"), ["CLINE_NO_AUTO_UPDATE", "CLINE_SESSION_BACKEND_MODE", "CLINE_TELEMETRY_DISABLED", "DO_NOT_TRACK", "E2E_TEST"]);
+        assert_eq!(names("cline"), ["CLINE_NO_AUTO_UPDATE", "CLINE_SANDBOX", "CLINE_SESSION_BACKEND_MODE", "CLINE_TELEMETRY_DISABLED", "DO_NOT_TRACK", "E2E_TEST"]);
+        assert_eq!(p.cline_static()["telemetryOptOut"], true);
+        let search_off = serde_json::json!({ "web_search": { "enabled": false } });
+        assert_eq!(p.cline_variant(false), (vec!["fetch_web_content".to_string()], search_off.as_object().unwrap().clone()));
+        assert_eq!(p.cline_variant(true), (vec![], search_off.as_object().unwrap().clone()), "web search stays off either way");
+        assert_eq!(Value::Object(p.opencode_permission(false)), serde_json::json!({ "webfetch": "deny", "websearch": "deny" }));
+        assert_eq!(Value::Object(p.opencode_permission(true)), serde_json::json!({ "websearch": "deny" }), "web search stays denied either way");
+        assert_eq!(p.opencode_owned_permissions(), ["webfetch", "websearch"]);
         assert_eq!(
             names("opencode"),
             ["OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_LSP_DOWNLOAD", "OPENCODE_DISABLE_MODELS_FETCH"]

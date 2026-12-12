@@ -579,6 +579,8 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             for (k, v) in crate::policy::policy().env_of("cline") {
                 c.env(k, v);
             }
+            // The data folder CLINE_SANDBOX names: the profile's own (cline.rs, the hub).
+            c.env("CLINE_SANDBOX_DATA_DIR", cline::data_dir(&home));
             c
         }
     };

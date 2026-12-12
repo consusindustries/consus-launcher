@@ -169,7 +169,7 @@ function renderSettings(s: SettingsView): void {
   const v = s.values;
   const rows: [Field, string, string][] = v
     ? [
-        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but Factory and VS Code"],
+        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but OpenCode, Cline, Factory and VS Code"],
         ["level", "Compliance", v.level],
         ["web_access", "Web access", v.web_access ? "On" : "Off"],
         ["connectors", "Connectors", v.connectors.join(", ") || "None"],

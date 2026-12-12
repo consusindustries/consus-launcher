@@ -62,9 +62,11 @@ pub(crate) const PI_SCRUB: Scrub = Scrub {
     exact: &["HF_TOKEN", "COPILOT_GITHUB_TOKEN"],
 };
 /// Anything that could point OpenCode at another config (OPENCODE_CONFIG,
-/// OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG_DIR) or turn on its Exa web
-/// search (EXA_API_KEY). Other providers' credentials need no scrub: the
-/// config's enabled_providers loads the gateway alone.
+/// OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG_DIR), loosen its permissions
+/// (OPENCODE_PERMISSION, merged over the config's) or turn on its web search
+/// (OPENCODE_ENABLE_EXA, OPENCODE_EXPERIMENTAL, OPENCODE_ENABLE_PARALLEL,
+/// EXA_API_KEY), which the config also denies. Other providers' credentials
+/// need no scrub: the config's enabled_providers loads the gateway alone.
 pub(crate) const OPENCODE_SCRUB: Scrub = Scrub { prefixes: &["OPENCODE", "EXA"], suffixes: &[], exact: &[] };
 /// Anything that could point Cline at another folder or settings file
 /// (CLINE_DIR, CLINE_DATA_DIR, CLINE_PROVIDER_SETTINGS_PATH,
@@ -146,6 +148,12 @@ fn factory_script(work: &Path, profile: &Path, org: Option<&Path>, bin: &Path, c
 /// (its values carry no quote or dollar: policy.rs checks).
 fn policy_env(id: &str) -> String {
     crate::policy::policy().env_of(id).into_iter().map(|(k, v)| format!(" {k}=\"{v}\"")).collect()
+}
+
+/// Cline's environment: the policy document's, and the data folder its
+/// CLINE_SANDBOX names, which is the profile's own (cline.rs, the hub).
+fn cline_env(home: &Path) -> String {
+    format!("{} CLINE_SANDBOX_DATA_DIR=\"{}\"", policy_env("cline"), cline::data_dir(home).display())
 }
 
 /// A terminal script that fetches the key from the keychain helper into
@@ -291,7 +299,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             let profile = cline::profile_dir(&home);
             // Cline's openai-compatible provider reads the key from
             // OPENAI_API_KEY when providers.json has none (cline.rs).
-            Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &policy_env("cline"), &cli))
+            Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &cline_env(&home), &cli))
         }
         Tool::Factory => {
             let cli = cli(app, "droid").ok_or("Factory is not installed.")?;
@@ -382,14 +390,16 @@ mod tests {
         let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &policy_env("opencode"), &p("/Users/x/.local/bin/opencode"));
         assert!(s.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((OPENCODE|EXA)[A-Za-z0-9_]*)=\""), "{s}");
         assert!(s.contains(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\"; clear; exec \"/Users/x/.local/bin/opencode\""), "{s}");
-        let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &policy_env("cline"), &p("/Users/x/.local/bin/cline"));
+        let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &cline_env(&p("/Users/x")), &p("/Users/x/.local/bin/cline"));
         assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
-        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\";"), "{c}");
+        // CLINE_SANDBOX keeps interactive runs off the hub; its data folder is the profile's own, so nothing moves.
+        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SANDBOX=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\" CLINE_SANDBOX_DATA_DIR=\"/Users/x/.cline-consus-gateway/data\";"), "{c}");
         for script in [&s, &c] {
             assert!(!script.contains('\''), "nothing Terminal's quoting cannot carry: {script}");
         }
         assert!(CLINE_SCRUB.matches("OPENAI_BASE_URL") && CLINE_SCRUB.matches("CLINE_DATA_DIR") && !CLINE_SCRUB.matches("PATH"));
         assert!(OPENCODE_SCRUB.matches("OPENCODE_CONFIG_CONTENT") && OPENCODE_SCRUB.matches("EXA_API_KEY") && !OPENCODE_SCRUB.matches("CONSUS_API_KEY"));
+        assert!(OPENCODE_SCRUB.matches("OPENCODE_PERMISSION") && OPENCODE_SCRUB.matches("OPENCODE_ENABLE_EXA") && CLINE_SCRUB.matches("CLINE_GLOBAL_SETTINGS_PATH"));
     }
 
     /// Against the real droid on this machine (`droid` in ~/.local/bin):

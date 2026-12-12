@@ -28,6 +28,29 @@
 //   OPENCODE_DISABLE_FREE_MODELS in 1.19.6; the free models belong to the
 //   `opencode` provider, which enabled_providers leaves out.
 //
+// Web access (1.19.6). OpenCode's own web tools are `webfetch`, which
+// fetches a URL from this machine (packages/opencode/src/tool/webfetch.ts),
+// and `websearch`, which asks Exa or Parallel
+// (packages/opencode/src/tool/websearch.ts) and is offered only to the
+// `opencode` providers or under OPENCODE_ENABLE_EXA, OPENCODE_EXPERIMENTAL or
+// OPENCODE_ENABLE_PARALLEL (tool/registry.ts:58-65,293-295), which the
+// launch scrubs. Both obey the config's `permission` object
+// (packages/core/src/v1/config/permission.ts:29-30: ask, allow or deny).
+// A tool denied there for every pattern is not offered to the model at all
+// (Permission.disabled, packages/opencode/src/permission/index.ts:204-214,
+// applied at session/llm/request.ts:209-214), and the config's rules come
+// after each built-in agent's own, so they also win over the explore
+// subagent's `webfetch: allow` (agent/agent.ts:138-215). So, as Claude
+// Code's permissions.deny: `websearch` is denied always and `webfetch`
+// unless the org turns web access on (by_web_access in the policy
+// document). The launcher owns those two keys of `permission` and keeps the
+// person's others. The same keys and the tool names are unchanged in 2.5.1
+// (packages/core/src/v1/config/permission.ts, core/src/tool/plugin/
+// webfetch.ts:13, websearch.ts:13). What this does not reach: an agent the
+// person defined in their own ~/.config/opencode with its own `permission`
+// (agent.ts:293, merged after the config's), and the shell tool, which has
+// no sandbox; the managed config and the network edge are the controls.
+//
 // Network (1.19.6): see the env in policy/launcher-policy.json and
 // seed_npm() below. Autoupdate is set by env as well as the file because
 // the update check reads only the global config (cli/upgrade.ts:22-23).
@@ -43,8 +66,8 @@
 // reads the key from {file:~/.consus/api_key} instead.
 //
 // opencode.json is merged by key: the launcher owns the policy document's
-// static keys, provider.consus, and model / small_model while they name a
-// Consus model; a model the user picked in OpenCode survives the next
+// static keys, its two `permission` keys, provider.consus, and model /
+// small_model while they name a Consus model; a model the user picked in OpenCode survives the next
 // launch unless the org names a default.
 //
 // Why a file and not OPENCODE_CONFIG_CONTENT (Ollama's `ollama launch
@@ -157,6 +180,29 @@ fn consus_model<'a>(v: Option<&'a Value>, ids: &[String]) -> Option<&'a str> {
     ids.iter().any(|i| i == id).then_some(id)
 }
 
+/// Replaces the launcher's keys in `permission` with `ours`, keeping every
+/// other rule. A bare action ("allow") is OpenCode's short form of
+/// { "*": action }; OpenCode lets the last matching key win, and the
+/// launcher's keys come after "*".
+fn set_permission(doc: &mut Map<String, Value>, ours: Map<String, Value>) -> Result<(), String> {
+    let mut rules = match doc.get("permission") {
+        None => Map::new(),
+        Some(Value::Object(o)) => o.clone(),
+        Some(Value::String(action)) => Map::from_iter([("*".to_string(), json!(action))]),
+        Some(_) => return Err("'permission' is not an object".into()),
+    };
+    for k in crate::policy::policy().opencode_owned_permissions() {
+        rules.remove(&k);
+    }
+    rules.extend(ours);
+    if rules.is_empty() {
+        doc.remove("permission");
+    } else {
+        doc.insert("permission".into(), Value::Object(rules));
+    }
+    Ok(())
+}
+
 /// Writes the launcher's keys into opencode.json, unless the organization's
 /// managed config (`lock`) exists: then nothing is written and this returns
 /// false.
@@ -177,9 +223,11 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
     let mut doc = read_object(&path)?;
 
     doc.insert("$schema".into(), json!("https://opencode.ai/config.json"));
-    for (k, v) in crate::policy::policy().opencode_static() {
+    let policy = crate::policy::policy();
+    for (k, v) in policy.opencode_static() {
         doc.insert(k, v);
     }
+    set_permission(&mut doc, policy.opencode_permission(t.web_access)).map_err(|e| format!("{}: {e}", path.display()))?;
     doc.entry("provider")
         .or_insert_with(|| json!({}))
         .as_object_mut()
@@ -222,8 +270,8 @@ fn seed_npm(dir: &Path) -> Result<(), String> {
     fs::write(dir.join("package-lock.json"), lock.to_string()).map_err(|e| e.to_string())
 }
 
-/// Removes the launcher's provider, a Consus model or small model, and the
-/// provider allowlist it set; leaves everything else, including the profile
+/// Removes the launcher's provider, a Consus model or small model, the
+/// provider allowlist it set, and its permission keys; leaves everything else, including the profile
 /// directory and the user's other keys.
 pub fn remove_config(home: &Path) -> Result<(), String> {
     let path = config_path(home);
@@ -240,6 +288,11 @@ pub fn remove_config(home: &Path) -> Result<(), String> {
     }
     if doc.get("enabled_providers") == Some(&json!([PROVIDER])) {
         doc.remove("enabled_providers");
+        changed = true;
+    }
+    let owned = crate::policy::policy().opencode_owned_permissions();
+    if doc.get("permission").and_then(Value::as_object).is_some_and(|p| owned.iter().any(|k| p.contains_key(k))) {
+        set_permission(&mut doc, Map::new())?;
         changed = true;
     }
     if changed {
@@ -305,6 +358,46 @@ mod tests {
         assert_eq!(p["models"]["gpt-5.4:itar"]["attachment"], false);
         assert_eq!(doc["model"], "consus/claude-opus-5-5:itar");
         assert_eq!(doc["small_model"], "consus/claude-haiku-4-5:itar");
+        assert_eq!(doc["permission"], json!({ "webfetch": "deny", "websearch": "deny" }), "closed by default");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn web_fetch_follows_web_access_and_web_search_stays_denied() {
+        let home = temp_home("web");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let on = Target { web_access: true, ..Target::default() };
+        fs::create_dir_all(profile_dir(&home)).unwrap();
+        fs::write(config_path(&home), r#"{ "permission": { "*": "ask", "bash": { "git push *": "deny" }, "webfetch": "allow" } }"#).unwrap();
+        write(&home, &models, &Target::default()).unwrap();
+        let off = read(&config_path(&home))["permission"].clone();
+        assert_eq!(off, json!({ "*": "ask", "bash": { "git push *": "deny" }, "webfetch": "deny", "websearch": "deny" }), "the person's other rules stay");
+        // OpenCode lets the last matching key win: ours come after "*".
+        let keys: Vec<&String> = off.as_object().unwrap().keys().collect();
+        assert!(keys.iter().position(|k| *k == "*") < keys.iter().position(|k| *k == "webfetch"));
+
+        // The org turns web access on, then off again: no stale key either way.
+        write(&home, &models, &on).unwrap();
+        assert_eq!(read(&config_path(&home))["permission"], json!({ "*": "ask", "bash": { "git push *": "deny" }, "websearch": "deny" }));
+        write(&home, &models, &Target::default()).unwrap();
+        assert_eq!(read(&config_path(&home))["permission"], off);
+
+        remove_config(&home).unwrap();
+        assert_eq!(read(&config_path(&home))["permission"], json!({ "*": "ask", "bash": { "git push *": "deny" } }));
+
+        // OpenCode's short form, one action for everything, keeps its meaning.
+        fs::write(config_path(&home), r#"{ "permission": "ask" }"#).unwrap();
+        write(&home, &models, &on).unwrap();
+        assert_eq!(read(&config_path(&home))["permission"], json!({ "*": "ask", "websearch": "deny" }));
+        // Only the launcher's keys: nothing is left behind at sign out.
+        fs::write(config_path(&home), "{}").unwrap();
+        write(&home, &models, &Target::default()).unwrap();
+        remove_config(&home).unwrap();
+        assert!(read(&config_path(&home)).get("permission").is_none());
+        // A permission value OpenCode's schema rejects changes nothing.
+        fs::write(config_path(&home), r#"{ "permission": [] }"#).unwrap();
+        assert!(write(&home, &models, &Target::default()).unwrap_err().contains("'permission' is not an object"));
+        assert_eq!(fs::read_to_string(config_path(&home)).unwrap(), r#"{ "permission": [] }"#);
         let _ = fs::remove_dir_all(&home);
     }
 
