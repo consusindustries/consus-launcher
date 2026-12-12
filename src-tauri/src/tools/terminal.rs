@@ -167,7 +167,8 @@ fn policy_env(id: &str) -> String {
 /// OpenCode's environment: the policy document's, and its own database
 /// (opencode.rs, db_path).
 fn opencode_env(home: &Path) -> String {
-    format!("{} OPENCODE_DB=\"{}\"", policy_env("opencode"), opencode::db_path(home).display())
+    let xdg: String = opencode::xdg_dirs(home).iter().map(|(k, p)| format!(" {k}=\"{}\"", p.display())).collect();
+    format!("{} OPENCODE_DB=\"{}\"{xdg}", policy_env("opencode"), opencode::db_path(home).display())
 }
 
 /// Cline's environment: the policy document's, and the data folder its
@@ -410,7 +411,7 @@ mod tests {
         let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &opencode_env(&p("/Users/x")), &p("/Users/x/.local/bin/opencode"));
         // OPENCODE_DB, last: its own database, so a V2 install elsewhere on the Mac cannot break it.
         assert!(s.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((OPENCODE|EXA)[A-Za-z0-9_]*)=\""), "{s}");
-        assert!(s.contains(&format!(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\" OPENCODE_DB=\"{}\"; clear; exec \"/Users/x/.local/bin/opencode\"", opencode::db_path(&p("/Users/x")).display())), "{s}");
+        assert!(s.contains(&format!(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\" OPENCODE_DB=\"{}\" XDG_STATE_HOME=\"{}\" XDG_DATA_HOME=\"{}\"; clear; exec \"/Users/x/.local/bin/opencode\"", opencode::db_path(&p("/Users/x")).display(), opencode::xdg_dirs(&p("/Users/x"))[0].1.display(), opencode::xdg_dirs(&p("/Users/x"))[1].1.display())), "{s}");
         let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &cline_env(&p("/Users/x")), &p("/Users/x/.local/bin/cline"));
         assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
         // CLINE_SANDBOX keeps interactive runs off the hub; its data folder is the profile's own, so nothing moves.
