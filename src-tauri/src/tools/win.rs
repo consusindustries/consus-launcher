@@ -168,7 +168,7 @@ fn terminal_cli(t: Tool) -> Option<PathBuf> {
         Tool::Codex => cli("codex").or_else(chatgpt_codex),
         Tool::Pi => cli("pi"),
         Tool::OpenCode => cli("opencode"),
-        Tool::Desktop | Tool::ChatGpt | Tool::Factory | Tool::VsCode => None,
+        Tool::Desktop | Tool::ChatGpt | Tool::OpenCodeDesktop | Tool::Factory | Tool::VsCode => None,
     }
 }
 
@@ -221,7 +221,7 @@ fn icon(t: Tool) -> Option<String> {
         Tool::Pi => Some(format!("data:image/svg+xml;base64,{}", b64(PI_ICON.as_bytes()))),
         Tool::OpenCode => Some(format!("data:image/svg+xml;base64,{}", b64(OPENCODE_ICON.as_bytes()))),
         // VS Code's comes from its own install (tools/vscode.rs).
-        Tool::Factory | Tool::VsCode => None,
+        Tool::OpenCodeDesktop | Tool::Factory | Tool::VsCode => None,
     };
     ICONS.lock().unwrap().insert(k, made.clone());
     made
@@ -248,8 +248,8 @@ pub fn status(t: Tool) -> (bool, Option<String>) {
         Tool::Desktop => claude_desktop_exe().is_some(),
         Tool::ChatGpt => chatgpt_exe().is_some(),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode => terminal_cli(t).is_some(),
-        // macOS only until its Windows release; tools.rs never offers it here.
-        Tool::Factory => false,
+        // macOS only; tools.rs never offers them here (offered()).
+        Tool::Factory | Tool::OpenCodeDesktop => false,
         // Found by tools/vscode.rs; detect_tools never asks here.
         Tool::VsCode => false,
     };
@@ -279,6 +279,18 @@ fn all_pids() -> Vec<u32> {
         .lines()
         .filter_map(|l| l.split("\",\"").nth(1).and_then(|p| p.trim_matches('"').parse().ok()))
         .collect()
+}
+
+/// A running process's command line (Win32_Process.CommandLine).
+pub(super) fn command_line(pid: u32) -> Option<String> {
+    let q = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+    let o = hidden("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &q]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|c| !c.is_empty())
+}
+
+/// Ends a process and what it started.
+pub(super) fn end_tree(pid: u32) {
+    let _ = hidden("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
 }
 
 pub(super) fn alive(pid: u32) -> bool {
@@ -441,6 +453,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode);
     let mut cmd = match t {
         Tool::Factory => return Err("Factory is not available on Windows yet.".into()),
+        Tool::OpenCodeDesktop => return Err(format!("{} is not available on Windows yet.", name(t))),
         Tool::VsCode => return Err("VS Code is opened by tools/vscode.rs.".into()),
         Tool::Desktop => {
             let exe = claude_desktop_exe().ok_or("Claude is not installed.")?;
