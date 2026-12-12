@@ -1,5 +1,6 @@
 mod chatgpt;
 mod claude_code;
+mod cline;
 mod clipboard;
 mod codex;
 mod config;
