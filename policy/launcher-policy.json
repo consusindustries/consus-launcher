@@ -374,11 +374,11 @@
       },
       "lock": null,
       "readme": {
-        "telemetry": "Off: telemetry (also `DO_NOT_TRACK=1` and `telemetryOptOut` in its settings), auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release), and the models.dev catalog at session start. Not off: the models.dev catalog at interactive start and in the model picker, which Cline 3.0.76 offers no setting for",
+        "telemetry": "Off: telemetry (also `DO_NOT_TRACK=1` and `telemetryOptOut` in its settings), auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release), and the models.dev catalog at session start. Not off: the models.dev catalog and Cline's recommended-model list from api.cline.bot, at interactive start and in the model picker, which Cline 3.0.76 offers no setting for",
         "web_search": "Off in the file; Cline has no such tool on an OpenAI-compatible provider",
         "web_fetch": "None / any host",
         "shell": "Not restricted: Cline has no sandbox",
-        "leaves_machine": "The public model catalog from models.dev at interactive start and in the model picker (model names and prices; no prompts, code or key). Nothing else found in Cline 3.0.76's source with these settings; not yet observed in a VM",
+        "leaves_machine": "At interactive start and in the model picker: the public model catalog from models.dev, and Cline's recommended-model list from api.cline.bot (GET /api/v1/ai/cline/recommended-models). Both are downloads with no prompts, code, key or ids; Cline 3.0.76 has no setting for either. Observed in a VM with these settings (packet capture, 2026-12-11): non-interactive runs reach only the gateway",
         "lock": "Cline offers no lock; a container or the network edge"
       }
     },
