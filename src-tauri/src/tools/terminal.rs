@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::*;
 use crate::models::Target;
-use crate::{claude_code, codex, config, factory, keychain, pi};
+use crate::{claude_code, codex, config, factory, keychain, opencode, pi};
 
 /// Unsets, in shell, every variable whose name matches the pattern, for a
 /// Terminal window, whose environment the launcher cannot set directly.
@@ -61,6 +61,13 @@ pub(crate) const PI_SCRUB: Scrub = Scrub {
     suffixes: &["_API_KEY"],
     exact: &["HF_TOKEN", "COPILOT_GITHUB_TOKEN"],
 };
+/// Anything that could point OpenCode at another config (OPENCODE_CONFIG,
+/// OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG_DIR), loosen its permissions
+/// (OPENCODE_PERMISSION, merged over the config's) or turn on its web search
+/// (OPENCODE_ENABLE_EXA, OPENCODE_EXPERIMENTAL, OPENCODE_ENABLE_PARALLEL,
+/// EXA_API_KEY), which the config also denies. Other providers' credentials
+/// need no scrub: the config's enabled_providers loads the gateway alone.
+pub(crate) const OPENCODE_SCRUB: Scrub = Scrub { prefixes: &["OPENCODE", "EXA"], suffixes: &[], exact: &[] };
 /// Anything that could point droid at another home, org source, or
 /// Factory's own key (FACTORY_API_KEY).
 pub(crate) const FACTORY_SCRUB: Scrub = Scrub { prefixes: &["FACTORY"], suffixes: &[], exact: &[] };
@@ -126,6 +133,35 @@ fn factory_script(work: &Path, profile: &Path, org: Option<&Path>, bin: &Path, c
         "cd \"{}\" || exit 1; {} export PATH=\"{}:$PATH\" FACTORY_HOME_OVERRIDE=\"{}\" FACTORY_DROID_AUTO_UPDATE_ENABLED=\"false\"{org}; clear; exec \"{}\"",
         work.display(),
         scrub(&FACTORY_SCRUB.pattern()),
+        bin.display(),
+        profile.display(),
+        cli.display()
+    )
+}
+
+/// The policy document's environment for a tool, as `NAME="value"` words
+/// (its values carry no quote or dollar: policy.rs checks).
+fn policy_env(id: &str) -> String {
+    crate::policy::policy().env_of(id).into_iter().map(|(k, v)| format!(" {k}=\"{v}\"")).collect()
+}
+
+/// OpenCode's environment: the policy document's, and its own database
+/// (opencode.rs, db_path).
+fn opencode_env(home: &Path) -> String {
+    let xdg: String = opencode::xdg_dirs(home).iter().map(|(k, p)| format!(" {k}=\"{}\"", p.display())).collect();
+    format!("{} OPENCODE_DB=\"{}\"{xdg}", policy_env("opencode"), opencode::db_path(home).display())
+}
+
+/// A terminal script that fetches the key from the keychain helper into
+/// one variable of the tool's own environment, as Codex's does, and execs
+/// the tool. No key, no tool: it would start and fail every request.
+#[allow(clippy::too_many_arguments)]
+fn key_env_script(work: &Path, scrub_with: &Scrub, key_var: &str, helper: &Path, bin: &Path, dir_var: &str, profile: &Path, env: &str, cli: &Path) -> String {
+    format!(
+        "cd \"{}\" || exit 1; {} {key_var}=\"$(\"{}\")\" || exit 1; export PATH=\"{}:$PATH\" {key_var} {dir_var}=\"{}\"{env}; clear; exec \"{}\"",
+        work.display(),
+        scrub(&scrub_with.pattern()),
+        helper.display(),
         bin.display(),
         profile.display(),
         cli.display()
@@ -233,6 +269,19 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
                 cli.display()
             ))
         }
+        Tool::OpenCode => {
+            let cli = cli(app, "opencode").ok_or("OpenCode is not installed.")?;
+            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            let helper = helper_path(&helper_dir, OPENCODE_HELPER_NAME);
+            config::write_helper(&helper)?;
+            // Under the organization's managed config this writes nothing.
+            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            // An npm install is a Node script; its node sits next to it.
+            let bin = cli.parent().ok_or("OpenCode is not installed.")?;
+            let profile = opencode::profile_dir(&home);
+            Ok(key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, bin, "OPENCODE_CONFIG_DIR", &profile, &opencode_env(&home), &cli))
+        }
         Tool::Factory => {
             let cli = cli(app, "droid").ok_or("Factory is not installed.")?;
             let bin = cli.parent().ok_or("Factory is not installed.")?;
@@ -268,7 +317,7 @@ mod tests {
 
     #[test]
     fn scrub_names_are_plain_identifiers_so_the_pattern_needs_no_escaping() {
-        for s in [&CLAUDE_SCRUB, &CODEX_SCRUB, &PI_SCRUB, &FACTORY_SCRUB] {
+        for s in [&CLAUDE_SCRUB, &CODEX_SCRUB, &PI_SCRUB, &OPENCODE_SCRUB, &FACTORY_SCRUB] {
             for n in s.prefixes.iter().chain(s.suffixes).chain(s.exact) {
                 assert!(n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{n}");
             }
@@ -313,6 +362,19 @@ mod tests {
         let locked = factory_script(&work, &profile, None, &bin, &cli);
         assert!(locked.contains("FACTORY_HOME_OVERRIDE") && !locked.contains("FACTORY_ORG_MANAGED_SETTINGS_LOCAL_PATH"), "under the lock: {locked}");
         assert!(FACTORY_SCRUB.matches("FACTORY_API_KEY") && FACTORY_SCRUB.matches("FACTORY_TELEMETRY_INGEST_BASE_URL") && !FACTORY_SCRUB.matches("PATH"));
+    }
+
+    #[test]
+    fn opencode_script_fetches_the_key_into_the_tools_environment_only() {
+        let p = |s: &str| PathBuf::from(s);
+        let (work, helper, bin) = (p("/Users/x/Consus"), p("/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper"), p("/Users/x/.local/bin"));
+        let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &opencode_env(&p("/Users/x")), &p("/Users/x/.local/bin/opencode"));
+        // OPENCODE_DB, last: its own database, so a V2 install elsewhere on the Mac cannot break it.
+        assert!(s.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((OPENCODE|EXA)[A-Za-z0-9_]*)=\""), "{s}");
+        assert!(s.contains(&format!(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\" OPENCODE_DB=\"{}\" XDG_STATE_HOME=\"{}\" XDG_DATA_HOME=\"{}\"; clear; exec \"/Users/x/.local/bin/opencode\"", opencode::db_path(&p("/Users/x")).display(), opencode::xdg_dirs(&p("/Users/x"))[0].1.display(), opencode::xdg_dirs(&p("/Users/x"))[1].1.display())), "{s}");
+        assert!(!s.contains('\''), "nothing Terminal's quoting cannot carry: {s}");
+        assert!(OPENCODE_SCRUB.matches("OPENCODE_CONFIG_CONTENT") && OPENCODE_SCRUB.matches("EXA_API_KEY") && !OPENCODE_SCRUB.matches("CONSUS_API_KEY"));
+        assert!(OPENCODE_SCRUB.matches("OPENCODE_PERMISSION") && OPENCODE_SCRUB.matches("OPENCODE_ENABLE_EXA"));
     }
 
     /// Against the real droid on this machine (`droid` in ~/.local/bin):

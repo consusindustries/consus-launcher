@@ -292,6 +292,53 @@
         "lock": "Pi offers no lock; a container or the network edge"
       }
     },
+    "opencode": {
+      "name": "OpenCode",
+      "file": "opencode.json in the launcher's own config folder (OPENCODE_CONFIG_DIR), plus the environment of the OpenCode process. In its `permission` object the launcher owns the keys by_web_access names and keeps the person's others. OpenCode 1.x reads this folder over the person's own ~/.config/opencode, not instead of it, so the person's config still applies beneath it, including an agent of theirs whose own `permission` re-allows web fetch; OpenCode 2.x reads it instead of ~/.config/opencode. Project config (opencode.json and .opencode found walking up from the working folder ~/Consus, which in 2.x includes ~/opencode.json and ~/.opencode) applies as it does for Claude Code and Codex; in 2.x it outranks this file on ordinary settings, while the provider allowlist still holds. Beside it, service.json with `disabled: true`, written on every launch, lock or not: OpenCode 2.x then runs a private server that ends with the session instead of starting or joining the per-user background service (1.x has none and ignores the file). The lock is OpenCode's machine-wide managed config, which users cannot override: when it exists the launcher writes no opencode.json.",
+      "settings": {
+        "enabled_providers": [
+          "consus"
+        ],
+        "share": "disabled",
+        "autoupdate": false
+      },
+      "env": {
+        "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "1",
+        "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+        "OPENCODE_DISABLE_FREE_MODELS": "1"
+      },
+      "by_web_access": {
+        "off": {
+          "permission": {
+            "webfetch": "deny",
+            "websearch": "deny"
+          }
+        },
+        "on": {
+          "permission": {
+            "websearch": "deny"
+          }
+        }
+      },
+      "lock": {
+        "kind": "managed-config",
+        "paths": {
+          "mac": "/Library/Application Support/opencode/opencode.json",
+          "win": "C:\\ProgramData\\opencode\\opencode.json"
+        },
+        "note": "Settings in it cannot be overridden by user or project config. It carries settings and the by_web_access variant the organization chose, as the launcher's file does. The portal's renders the key as {file:~/.consus/api_key}; the launcher still supplies CONSUS_API_KEY in the environment."
+      },
+      "readme": {
+        "telemetry": "Off: session sharing, auto-update and its update check, the model catalog fetch from models.opencode.ai, OpenCode's free models; in 1.x also language-server downloads and the default plugins (2.x has neither, and ignores those two switches)",
+        "web_search": "Denied in the file; its Exa and Parallel switches are also removed from its environment",
+        "web_fetch": "None / any host",
+        "shell": "Not restricted: OpenCode has no sandbox",
+        "leaves_machine": "`ripgrep` from GitHub when its search tools first run, if `rg` is not installed; tree-sitter grammars from GitHub (`github.com`, `raw.githubusercontent.com`) the first time it highlights code in a language (no switch; downloads, no content); in 1.x, once per Mac, the `@opencode-ai/plugin` package from npm into the person's own `~/.config/opencode` (a package download, no content); the person's own OpenCode console sign-in, if any, fetches that organization's config; traces, only if the person set `OTEL_EXPORTER_OTLP_ENDPOINT` themselves (2.x)",
+        "lock": "Managed `opencode.json` from the portal"
+      }
+    },
     "factory": {
       "name": "Factory",
       "file": "settings.json in the launcher's own Factory home (FACTORY_HOME_OVERRIDE), plus an org-level file the launcher names in FACTORY_ORG_MANAGED_SETTINGS_LOCAL_PATH that carries lock_only.required, the web-access sandbox, and the default models; the lock is Factory's machine-wide settings.json, which carries settings, the models, the default models and lock_only.required. macOS only.",
