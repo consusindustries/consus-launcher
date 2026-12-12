@@ -13,9 +13,9 @@
 // $XDG_STATE_HOME/opencode/service.json, else ~/.local/state/opencode/
 // service.json (packages/client/src/service-probe.ts:43-45). The service is
 // spawned detached with the app's whole environment
-// (client/src/service-contender.ts:24-33) and outlives the app unless the
-// person turned "keep running" off (background-service.ts:48-58,
-// keep-running.ts). The CLI tile's `"disabled": true` does not apply here:
+// (client/src/service-contender.ts:24-33) and by default outlives the app;
+// the launcher turns "keep running" off in the profile's app settings, so it
+// stops when the app quits (background-service.ts:48-58, keep-running.ts). The CLI tile's `"disabled": true` does not apply here:
 // that is read only by the CLI's own TUI, and the app calls Service.ensure
 // itself.
 //
@@ -76,7 +76,10 @@
 // opencode::write_file (provider, models, `permission` for web fetch and
 // search, share off, allowlist), with the key header "{env:CONSUS_API_KEY}",
 // resolved in the engine's memory from its environment
-// (core/src/config/variable.ts). No key is written to disk.
+// (core/src/config/variable.ts). No config file holds the key, but while
+// the app is open the key is on disk in one place: Chromium's HTTP cache of
+// the engine's /api/provider answer, in <profile>/session (seen 2026-12-11,
+// real gateway). Sign out deletes that folder.
 //
 // The lock: OpenCode's managed config (the CLI's lock path; the engine reads
 // the same system folder, core/src/config/discovery.ts:28-39) makes the tile
@@ -112,6 +115,12 @@ fn config_path(home: &Path) -> PathBuf {
 /// The service settings in the config folder (`port`).
 fn service_config_path(home: &Path) -> PathBuf {
     profile_dir(home).join("service.json")
+}
+
+/// The app's own settings store (userData/opencode.settings, a JSON object
+/// it writes itself: storage/store.ts, storage/keys.ts).
+fn app_settings_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("desktop/opencode.settings")
 }
 
 /// The app's Chromium session data, HTTP cache included, which can hold the
@@ -163,6 +172,13 @@ pub fn no_models(models_json: &Value, t: &Target) -> Option<String> {
 pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -> Result<bool, String> {
     fs::create_dir_all(state_dir(home)).map_err(|e| e.to_string())?;
     opencode::set_service_key(&service_config_path(home), "port", json!(PORT))?;
+    // The engine stops when the app quits (background-service.ts:48-58), so
+    // no process holding the key outlives the window, and the one-time
+    // "keeps running in the background" dialog, which holds the first quit
+    // (and so the launcher's sign out) until someone answers it, never shows
+    // (lifecycle/background-notice-machine.ts: skipped when this is off).
+    opencode::set_service_key(&app_settings_path(home), "keepServiceRunning", json!(false))?;
+    opencode::set_service_key(&app_settings_path(home), "backgroundNoticeShown", json!(true))?;
     if lock.exists() {
         return Ok(false);
     }
@@ -253,6 +269,15 @@ mod tests {
         assert_eq!(read(&p)["permission"], json!({ "websearch": "deny" }));
         assert!(!home.join(".opencode-consus-gateway").exists(), "the CLI tile's profile is not touched");
         assert!(state_dir(&home).is_dir());
+        let settings = read(&app_settings_path(&home));
+        assert_eq!(settings["keepServiceRunning"], false, "the engine stops when the app quits");
+        assert_eq!(settings["backgroundNoticeShown"], true, "no dialog holds the first quit");
+        // The app's own settings in that file are kept.
+        let mut kept = settings.as_object().unwrap().clone();
+        kept.insert("zoomLevel".into(), json!(2));
+        fs::write(app_settings_path(&home), serde_json::to_string(&kept).unwrap()).unwrap();
+        write_config(&home, &home.join("no-lock"), &models(), &Target::default()).unwrap();
+        assert_eq!(read(&app_settings_path(&home))["zoomLevel"], 2);
         // The app's HTTP cache, which can hold the key, goes at sign out.
         fs::create_dir_all(session_dir(&home).join("Cache/Cache_Data")).unwrap();
         fs::write(session_dir(&home).join("Cache/Cache_Data/x_0"), "cached /api/provider").unwrap();
