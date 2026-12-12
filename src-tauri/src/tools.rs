@@ -958,8 +958,7 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
             opencode_desktop::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
             // One left by an earlier run holds the key and settings it started with.
             stop_opencode_desktop_engine(&home);
-            env.extend(opencode_desktop::profile_env(&home).into_iter().map(|(n, p)| (n.to_string(), p.into_os_string())));
-            env.extend(crate::policy::policy().env_of(key(t)).into_iter().map(|(n, v)| (n, v.into())));
+            env.extend(opencode_desktop_env(&home));
             env.push(("CONSUS_API_KEY".into(), k.into()));
         }
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
@@ -1182,6 +1181,15 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
         Tool::Factory => factory::remove_config(home),
         Tool::VsCode => crate::vscode::remove_config(home),
     }
+}
+
+/// OpenCode Desktop's environment besides the key: its profile's folders and
+/// the policy document's switches. Shared with the e2e harness's entry point
+/// (tools/e2e_profile.rs).
+pub(crate) fn opencode_desktop_env(home: &Path) -> Vec<(String, std::ffi::OsString)> {
+    let mut env: Vec<(String, std::ffi::OsString)> = opencode_desktop::profile_env(home).into_iter().map(|(n, p)| (n.to_string(), p.into_os_string())).collect();
+    env.extend(crate::policy::policy().env_of(key(Tool::OpenCodeDesktop)).into_iter().map(|(n, v)| (n, v.into())));
+    env
 }
 
 /// Stops the engine registered in OpenCode Desktop's launcher profile, so

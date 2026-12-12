@@ -169,6 +169,34 @@ fn cline_env(home: &Path) -> String {
     format!("{} CLINE_SANDBOX_DATA_DIR=\"{}\"", policy_env("cline"), cline::data_dir(home).display())
 }
 
+/// What the Terminal script of a tool that takes the key in its environment
+/// sets besides PATH: the scrub, the key's variable, the profile's variable
+/// and folder, and the rest of its environment. One place, so the script and
+/// the e2e harness's entry point (tools/e2e_profile.rs) cannot drift.
+pub(super) struct KeyEnv {
+    pub scrub: &'static Scrub,
+    pub key_var: &'static str,
+    pub dir_var: &'static str,
+    pub profile: std::path::PathBuf,
+    pub env: String,
+}
+
+pub(super) fn key_env(t: Tool, home: &Path) -> Option<KeyEnv> {
+    match t {
+        Tool::OpenCode => Some(KeyEnv {
+            scrub: &OPENCODE_SCRUB,
+            key_var: "CONSUS_API_KEY",
+            dir_var: "OPENCODE_CONFIG_DIR",
+            profile: opencode::profile_dir(home),
+            env: opencode_env(home),
+        }),
+        // Cline's openai-compatible provider reads the key from
+        // OPENAI_API_KEY when providers.json has none (cline.rs).
+        Tool::Cline => Some(KeyEnv { scrub: &CLINE_SCRUB, key_var: "OPENAI_API_KEY", dir_var: "CLINE_DIR", profile: cline::profile_dir(home), env: cline_env(home) }),
+        _ => None,
+    }
+}
+
 /// A terminal script that fetches the key from the keychain helper into
 /// one variable of the tool's own environment, as Codex's does, and execs
 /// the tool. No key, no tool: it would start and fail every request.
@@ -296,8 +324,8 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             // An npm install is a Node script; its node sits next to it.
             let bin = cli.parent().ok_or("OpenCode is not installed.")?;
-            let profile = opencode::profile_dir(&home);
-            Ok(key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, bin, "OPENCODE_CONFIG_DIR", &profile, &opencode_env(&home), &cli))
+            let k = key_env(t, &home).expect("OpenCode takes the key in its environment");
+            Ok(key_env_script(&work, k.scrub, k.key_var, &helper, bin, k.dir_var, &k.profile, &k.env, &cli))
         }
         Tool::Cline => {
             let cli = cli(app, "cline").ok_or("Cline is not installed.")?;
@@ -309,10 +337,8 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             super::stop_cline_hub(&home);
             fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             let bin = cli.parent().ok_or("Cline is not installed.")?;
-            let profile = cline::profile_dir(&home);
-            // Cline's openai-compatible provider reads the key from
-            // OPENAI_API_KEY when providers.json has none (cline.rs).
-            Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &cline_env(&home), &cli))
+            let k = key_env(t, &home).expect("Cline takes the key in its environment");
+            Ok(key_env_script(&work, k.scrub, k.key_var, &helper, bin, k.dir_var, &k.profile, &k.env, &cli))
         }
         Tool::Factory => {
             let cli = cli(app, "droid").ok_or("Factory is not installed.")?;
@@ -342,6 +368,12 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
         Tool::Desktop | Tool::ChatGpt | Tool::OpenCodeDesktop | Tool::VsCode => Err(format!("{} is not a terminal tool.", name(t))),
     }
 }
+
+/// The e2e harness's entry point (e2e/README.md): an ignored test, so it is
+/// never in the app.
+#[cfg(test)]
+#[path = "e2e_profile.rs"]
+mod e2e_profile;
 
 #[cfg(test)]
 mod tests {
