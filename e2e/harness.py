@@ -473,7 +473,8 @@ def main():
         print("OpenCode Desktop is macOS only in the Launcher; nothing to check here.")
         return 0
 
-    root = real(tempfile.mkdtemp(prefix="consus-e2e-"))
+    # CONSUS_E2E_TMP: where the temp folder goes (CI keeps it as evidence).
+    root = real(tempfile.mkdtemp(prefix="consus-e2e-", dir=os.environ.get("CONSUS_E2E_TMP") or None))
     home, out = root / "home", root / "out"
     for d in (home, root / "tmp", out):
         d.mkdir()

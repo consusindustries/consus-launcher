@@ -1,0 +1,110 @@
+name: E2E
+
+# Each shipped terminal tool, installed at a pinned version, run
+# non-interactively against the fake gateway (e2e/fake_gateway.py) from the
+# config and environment the Launcher's own Rust writes
+# (src-tauri/src/tools/e2e_profile.rs). See e2e/README.md for what each
+# check proves. Fake key only, no repository secrets; the real-gateway run
+# stays a manual final step.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        tool: [opencode-v1, opencode-v2, cline]
+        include:
+          # Package names and versions from the VM runs (2026-12-11).
+          - tool: opencode-v1
+            package: opencode-ai@1.19.6
+            bin: opencode
+            run: opencode
+          - tool: opencode-v2
+            package: "@opencode/cli@2.5.1"
+            bin: opencode
+            run: opencode
+          - tool: cline
+            package: cline@3.0.76
+            bin: cline
+            run: cline
+          # A GUI app: config and environment only, no launch.
+          - os: macos-latest
+            tool: opencode-desktop
+            run: opencode-desktop
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # rustup is already on the runner; the same way build.yml gets Rust.
+      - name: Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # The harness runs the entry point with cargo test; build it once.
+      - name: Build the entry point
+        run: cargo test --locked --lib --no-run --manifest-path src-tauri/Cargo.toml
+
+      # Its own prefix per tool, so two OpenCode versions never meet; no
+      # install scripts (the VM runs show the binaries work without them).
+      - name: Install ${{ matrix.package }}
+        if: matrix.package != ''
+        env:
+          PACKAGE: ${{ matrix.package }}
+          BIN: ${{ matrix.bin }}
+          TOOL: ${{ matrix.run }}
+        run: |
+          prefix="$RUNNER_TEMP/tool"
+          npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund "$PACKAGE"
+          if [ "$RUNNER_OS" = Windows ]; then exe="$prefix/$BIN.cmd"; else exe="$prefix/bin/$BIN"; fi
+          test -e "$exe"
+          var="CONSUS_E2E_$(echo "$TOOL" | tr '[:lower:]-' '[:upper:]_')_BIN"
+          echo "$var=$exe" >> "$GITHUB_ENV"
+
+      - name: Run the harness (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TOOL: ${{ matrix.run }}
+          CONSUS_E2E_TMP: ${{ runner.temp }}
+        run: e2e/run.sh "$TOOL" --capture --keep
+
+      - name: Run the harness (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TOOL: ${{ matrix.run }}
+          CONSUS_E2E_TMP: ${{ runner.temp }}
+        run: ./e2e/run.ps1 $env:TOOL --capture --keep
+
+      # The temp folder holds only the fake key, the gateway's header-name
+      # log, the tool's output and its profile.
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.os }}-${{ matrix.tool }}
+          path: ${{ runner.temp }}/consus-e2e-*
+          retention-days: 7
+          if-no-files-found: ignore
