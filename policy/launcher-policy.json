@@ -342,7 +342,7 @@
         "web_search": "Not set by the launcher",
         "web_fetch": "Not restricted",
         "shell": "Not restricted: Cline has no sandbox",
-        "leaves_machine": "None found in Cline 3.0.76's source with these settings; not yet observed in a VM",
+        "leaves_machine": "The public model catalog from models.dev at interactive start and in the model picker (model names and prices; no prompts, code or key). Nothing else found in Cline 3.0.76's source with these settings; not yet observed in a VM",
         "lock": "Cline offers no lock; a container or the network edge"
       }
     },
