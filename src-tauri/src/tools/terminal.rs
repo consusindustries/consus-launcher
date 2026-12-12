@@ -284,6 +284,8 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             let helper = helper_path(&helper_dir, CLINE_HELPER_NAME);
             config::write_helper(&helper)?;
             cline::write_config(&home, models, target)?;
+            // A hub left by an earlier run holds the key it started with.
+            super::stop_cline_hub(&home);
             fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             let bin = cli.parent().ok_or("Cline is not installed.")?;
             let profile = cline::profile_dir(&home);
@@ -382,7 +384,7 @@ mod tests {
         assert!(s.contains(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\"; clear; exec \"/Users/x/.local/bin/opencode\""), "{s}");
         let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &policy_env("cline"), &p("/Users/x/.local/bin/cline"));
         assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
-        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\";"), "{c}");
+        assert!(c.contains(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\";"), "{c}");
         for script in [&s, &c] {
             assert!(!script.contains('\''), "nothing Terminal's quoting cannot carry: {script}");
         }

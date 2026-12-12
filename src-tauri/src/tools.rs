@@ -1116,10 +1116,93 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
         Tool::Codex => codex::remove_config(home),
         Tool::Pi => pi::remove_config(home),
         Tool::OpenCode => opencode::remove_config(home),
-        Tool::Cline => cline::remove_config(home),
+        Tool::Cline => {
+            stop_cline_hub(home);
+            cline::remove_config(home)
+        }
         Tool::Factory => factory::remove_config(home),
         Tool::VsCode => crate::vscode::remove_config(home),
     }
+}
+
+/// Stops the Cline hub registered in the launcher's Cline profile, so no
+/// process keeps an old key and the next run starts one with the current
+/// key (cline.rs, the hub). Never one the user's own ~/.cline registered.
+pub(crate) fn stop_cline_hub(home: &Path) {
+    let Some(hub) = cline::read_hub(home) else {
+        return;
+    };
+    let asked = ask_hub_to_stop(&hub);
+    if let Some(pid) = hub.pid {
+        let gone = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                if !pid_alive(pid) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            !pid_alive(pid)
+        };
+        if !(asked && gone(3000)) && pid_alive(pid) && command_line(pid).is_some_and(|c| cline::is_hub_command(&c)) {
+            end_process(pid);
+            gone(2000);
+        }
+    }
+    cline::forget_hub(home);
+}
+
+/// POST /shutdown with the hub's own token, as `cline hub stop` does.
+fn ask_hub_to_stop(hub: &cline::Hub) -> bool {
+    use std::io::Write;
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Some(addr) = (hub.host.as_str(), hub.port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        return false;
+    };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(cline::shutdown_request(hub).as_bytes()).is_err() {
+        return false;
+    }
+    let mut head = [0u8; 16];
+    let n = s.read(&mut head).unwrap_or(0);
+    // 2xx; a reset before the answer still means it is going (its
+    // teardown races the reply, hub-websocket-server.ts:596-602).
+    n == 0 || String::from_utf8_lossy(&head[..n]).split_whitespace().nth(1).is_some_and(|c| c.starts_with('2'))
+}
+
+#[cfg(not(windows))]
+fn pid_alive(pid: u32) -> bool {
+    alive(pid)
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    win::alive(pid)
+}
+
+#[cfg(not(windows))]
+fn command_line(pid: u32) -> Option<String> {
+    let o = Command::new("ps").args(["-ww", "-p", &pid.to_string(), "-o", "command="]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|c| !c.is_empty())
+}
+
+#[cfg(windows)]
+fn command_line(pid: u32) -> Option<String> {
+    win::command_line(pid)
+}
+
+#[cfg(not(windows))]
+fn end_process(pid: u32) {
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+}
+
+#[cfg(windows)]
+fn end_process(pid: u32) {
+    win::end_tree(pid);
 }
 
 /// The launcher's home folder and ChatGPT catalog.

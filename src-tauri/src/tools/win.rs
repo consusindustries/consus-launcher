@@ -281,6 +281,18 @@ fn all_pids() -> Vec<u32> {
         .collect()
 }
 
+/// A running process's command line (Win32_Process.CommandLine).
+pub(super) fn command_line(pid: u32) -> Option<String> {
+    let q = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+    let o = hidden("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &q]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|c| !c.is_empty())
+}
+
+/// Ends a process and what it started.
+pub(super) fn end_tree(pid: u32) {
+    let _ = hidden("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+}
+
 pub(super) fn alive(pid: u32) -> bool {
     hidden("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
@@ -560,6 +572,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             let exe = terminal_cli(t).ok_or("Cline is not installed.")?;
             let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             cline::write_config(&home, models, target)?;
+            super::stop_cline_hub(&home);
             let mut c = cli_command(&exe);
             scrub(&mut c, |n| super::terminal::CLINE_SCRUB.matches(n));
             c.env("CLINE_DIR", cline::profile_dir(&home)).env("OPENAI_API_KEY", key);

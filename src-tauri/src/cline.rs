@@ -63,6 +63,31 @@
 // (shared/src/storage/paths.ts:439), merged into the file's other keys, and
 // takes it out at sign-out only if it put it there (OPT_OUT_MARKER).
 //
+// The hub. Cline 3.0.76 runs sessions through a background "hub" daemon
+// when one is up, and starts one, detached, when none is
+// (spawnDetachedHubServer, sdk/packages/core/src/hub/daemon/index.ts:521-543:
+// detached, unref'd). It is not stopped when the CLI exits, and it inherits
+// the starting CLI's whole environment, OPENAI_API_KEY included (:481-495).
+// Interactive mode always uses it (backendMode "auto",
+// apps/cli/src/runtime/interactive/session-runtime.ts:167); non-interactive
+// runs stay local under CLINE_SESSION_BACKEND_MODE=local (runtime/host/
+// host.ts:17-31), which the policy sets. So an interactive run leaves a
+// process holding the key, and the next run would reuse it with that key.
+// How a hub is found: the production CLI registers it in
+// <CLINE_DATA_DIR or CLINE_DIR/data>/locks/hub/production.json
+// (resolveProductionHubOwnerContext, hub/discovery/workspace.ts:38-45),
+// a record with url, authToken and pid (hub/discovery/index.ts:24-40). The
+// launcher's CLINE_DIR is its own, so that record names only the hub its
+// own Cline started; the user's hub registers under ~/.cline/data.
+// How it is stopped: as `cline hub stop` does (apps/cli/src/commands/
+// hub.ts:59-81, stopLocalHubServerGracefully, hub/client/index.ts:1511),
+// POST /shutdown with the record's authToken as a Bearer token
+// (hub-websocket-server.ts:586). Only the hub holding that token obeys. If
+// it is still running after that, the recorded pid is ended, but only when
+// its command line is a hub daemon's (`--cline-hub-daemon`, the compiled
+// CLI's marker, daemon/index.ts:77,407-409); a pid read from a file may
+// have been reused. Then the record is removed.
+//
 // Connectors (later): Cline's MCP servers live in a separate file,
 // <data>/settings/cline_mcp_settings.json (override with
 // CLINE_MCP_SETTINGS_PATH); a connector writer would own entries there,
@@ -303,6 +328,61 @@ pub fn remove_config(home: &Path) -> Result<(), String> {
     write_object(&path, doc)
 }
 
+/// The hub the launcher's Cline registered (see the note on the hub above).
+#[derive(Debug, PartialEq)]
+pub struct Hub {
+    pub host: String,
+    pub port: u16,
+    pub token: String,
+    pub pid: Option<u32>,
+}
+
+fn hub_record_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("data").join("locks").join("hub").join("production.json")
+}
+
+/// Reads a hub record. Only a loopback hub with a token is one the launcher
+/// will talk to.
+pub fn parse_hub(text: &str) -> Option<Hub> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let host = v.get("host")?.as_str()?.trim().to_string();
+    if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return None;
+    }
+    let port = u16::try_from(v.get("port")?.as_u64()?).ok().filter(|p| *p > 0)?;
+    let token = v.get("authToken")?.as_str()?.trim().to_string();
+    if token.is_empty() || token.contains(['\r', '\n']) {
+        return None;
+    }
+    let pid = v.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 1);
+    Some(Hub { host, port, token, pid })
+}
+
+/// The hub registered in the launcher's profile, if any.
+pub fn read_hub(home: &Path) -> Option<Hub> {
+    parse_hub(&fs::read_to_string(hub_record_path(home)).ok()?)
+}
+
+/// Forgets the hub's record once it is stopped, as `cline hub stop` does.
+pub fn forget_hub(home: &Path) {
+    let _ = fs::remove_file(hub_record_path(home));
+}
+
+/// The request `cline hub stop` sends (requestHubShutdown).
+pub fn shutdown_request(hub: &Hub) -> String {
+    let host = if hub.host.contains(':') { format!("[{}]", hub.host) } else { hub.host.clone() };
+    format!(
+        "POST /shutdown HTTP/1.1\r\nHost: {host}:{}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        hub.port, hub.token
+    )
+}
+
+/// Whether a process command line is a Cline hub daemon's: the compiled
+/// CLI rerun with its marker flag.
+pub fn is_hub_command(command_line: &str) -> bool {
+    command_line.split_whitespace().any(|a| a.trim_matches('"') == "--cline-hub-daemon")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +535,47 @@ mod tests {
         write_config(&home, &models, &Target::default()).unwrap();
         assert_eq!(fs::read_to_string(global_settings_path(&home)).unwrap(), "[1]");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reads_only_the_launchers_hub_record() {
+        let home = temp_home("hub");
+        assert_eq!(read_hub(&home), None);
+        let p = home.join(".cline-consus-gateway/data/locks/hub/production.json");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, r#"{ "hubId": "h", "host": "127.0.0.1", "port": 25463, "url": "ws://127.0.0.1:25463/hub", "authToken": "tok", "pid": 4242 }"#).unwrap();
+        let hub = read_hub(&home).unwrap();
+        assert_eq!(hub, Hub { host: "127.0.0.1".into(), port: 25463, token: "tok".into(), pid: Some(4242) });
+        let req = shutdown_request(&hub);
+        assert!(req.starts_with("POST /shutdown HTTP/1.1\r\n") && req.contains("Authorization: Bearer tok\r\n"), "{req}");
+        forget_hub(&home);
+        assert_eq!(read_hub(&home), None);
+        assert!(!home.join(".cline/data/locks/hub/production.json").exists(), "the user's ~/.cline is not read or touched");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_remote_tokenless_or_odd_record_is_not_a_hub() {
+        for t in [
+            r#"{ "host": "10.0.0.5", "port": 25463, "authToken": "t", "pid": 9 }"#,
+            r#"{ "host": "127.0.0.1", "port": 25463, "authToken": "", "pid": 9 }"#,
+            r#"{ "host": "127.0.0.1", "port": 25463, "authToken": "t\r\nX: y" }"#,
+            r#"{ "host": "127.0.0.1", "port": 0, "authToken": "t" }"#,
+            r#"{ "host": "127.0.0.1", "port": 70000, "authToken": "t" }"#,
+            "not json",
+        ] {
+            assert_eq!(parse_hub(t), None, "{t}");
+        }
+        assert_eq!(parse_hub(r#"{ "host": "127.0.0.1", "port": 1, "authToken": "t", "pid": 1 }"#).unwrap().pid, None, "never pid 1");
+    }
+
+    #[test]
+    fn only_a_hub_daemons_command_line_matches() {
+        assert!(is_hub_command("/opt/homebrew/lib/node_modules/cline/bin/.cline --cline-hub-daemon --cwd /Users/x --port 25463"));
+        assert!(is_hub_command(r#""C:\Users\x\AppData\Roaming\npm\node_modules\cline\bin\cline.exe" "--cline-hub-daemon" --cwd C:\x"#));
+        assert!(!is_hub_command("/opt/homebrew/lib/node_modules/cline/bin/.cline"));
+        assert!(!is_hub_command("cline hub stop"));
+        assert!(!is_hub_command("/usr/bin/vim --cline-hub-daemon-notes"));
+        assert!(!is_hub_command(""));
     }
 }
