@@ -24,10 +24,12 @@ jobs:
           # Package names and versions from the VM runs (2026-12-11).
           - tool: opencode-v1
             package: opencode-ai@1.19.6
+            scripts: true
             bin: opencode
             run: opencode
           - tool: opencode-v2
             package: "@opencode/cli@2.5.1"
+            scripts: true
             bin: opencode
             run: opencode
           - tool: cline
@@ -67,17 +69,24 @@ jobs:
       - name: Build the entry point
         run: cargo test --locked --lib --no-run --manifest-path src-tauri/Cargo.toml
 
-      # Its own prefix per tool, so two OpenCode versions never meet; no
-      # install scripts (the VM runs show the binaries work without them).
+      # Its own prefix per tool, so two OpenCode versions never meet.
+      # OpenCode needs its install script: it puts the binary for this OS and
+      # CPU in place (without it the first CI run hit a placeholder binary:
+      # "Exec format error" on macOS, "not compatible" on Windows). Cline
+      # runs without install scripts. Versions are pinned, the job has no
+      # secrets and read-only permissions, hence the ad-hoc install is kept.
       - name: Install ${{ matrix.package }}
         if: matrix.package != ''
         env:
           PACKAGE: ${{ matrix.package }}
           BIN: ${{ matrix.bin }}
           TOOL: ${{ matrix.run }}
+          SCRIPTS: ${{ matrix.scripts }}
         run: |
           prefix="$RUNNER_TEMP/tool"
-          npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund "$PACKAGE"
+          scripts=--ignore-scripts
+          if [ "$SCRIPTS" = true ]; then scripts=; fi
+          npm install --global --prefix "$prefix" $scripts --no-audit --no-fund "$PACKAGE" # zizmor: ignore[adhoc-packages]
           if [ "$RUNNER_OS" = Windows ]; then exe="$prefix/$BIN.cmd"; else exe="$prefix/bin/$BIN"; fi
           test -e "$exe"
           var="CONSUS_E2E_$(echo "$TOOL" | tr '[:lower:]-' '[:upper:]_')_BIN"
