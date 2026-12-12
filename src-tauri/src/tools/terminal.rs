@@ -68,6 +68,20 @@ pub(crate) const PI_SCRUB: Scrub = Scrub {
 /// EXA_API_KEY), which the config also denies. Other providers' credentials
 /// need no scrub: the config's enabled_providers loads the gateway alone.
 pub(crate) const OPENCODE_SCRUB: Scrub = Scrub { prefixes: &["OPENCODE", "EXA"], suffixes: &[], exact: &[] };
+/// OpenCode Desktop, a GUI app the launcher starts directly: OpenCode's
+/// scrub, plus the state folder the launcher sets (where its engine
+/// registers) and the person's own CONSUS_API_KEY, which the launcher
+/// replaces.
+pub(crate) const OPENCODE_DESKTOP_SCRUB: Scrub =
+    Scrub { prefixes: &["OPENCODE", "EXA"], suffixes: &[], exact: &["XDG_STATE_HOME", "CONSUS_API_KEY"] };
+/// OpenWork: another OpenWork profile or server (OPENWORK_*), another
+/// OpenCode config (OPENCODE_*), the XDG folders the launcher sets, and the
+/// person's own CONSUS_API_KEY.
+pub(crate) const OPENWORK_SCRUB: Scrub = Scrub {
+    prefixes: &["OPENWORK", "OPENCODE", "EXA"],
+    suffixes: &[],
+    exact: &["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CONSUS_API_KEY"],
+};
 /// Anything that could point Cline at another folder or settings file
 /// (CLINE_DIR, CLINE_DATA_DIR, CLINE_PROVIDER_SETTINGS_PATH,
 /// CLINE_MCP_SETTINGS_PATH) or another OpenAI endpoint or key; the launcher
@@ -332,7 +346,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             };
             Ok(factory_script(&work, &profile, org.as_deref(), bin, &cli))
         }
-        Tool::Desktop | Tool::ChatGpt | Tool::VsCode => Err(format!("{} is not a terminal tool.", name(t))),
+        Tool::Desktop | Tool::ChatGpt | Tool::OpenCodeDesktop | Tool::OpenWork | Tool::VsCode => Err(format!("{} is not a terminal tool.", name(t))),
     }
 }
 
@@ -342,7 +356,7 @@ mod tests {
 
     #[test]
     fn scrub_names_are_plain_identifiers_so_the_pattern_needs_no_escaping() {
-        for s in [&CLAUDE_SCRUB, &CODEX_SCRUB, &PI_SCRUB, &OPENCODE_SCRUB, &CLINE_SCRUB, &FACTORY_SCRUB] {
+        for s in [&CLAUDE_SCRUB, &CODEX_SCRUB, &PI_SCRUB, &OPENCODE_SCRUB, &OPENCODE_DESKTOP_SCRUB, &OPENWORK_SCRUB, &CLINE_SCRUB, &FACTORY_SCRUB] {
             for n in s.prefixes.iter().chain(s.suffixes).chain(s.exact) {
                 assert!(n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{n}");
             }
@@ -410,6 +424,16 @@ mod tests {
         assert!(CLINE_SCRUB.matches("OPENAI_BASE_URL") && CLINE_SCRUB.matches("CLINE_DATA_DIR") && !CLINE_SCRUB.matches("PATH"));
         assert!(OPENCODE_SCRUB.matches("OPENCODE_CONFIG_CONTENT") && OPENCODE_SCRUB.matches("EXA_API_KEY") && !OPENCODE_SCRUB.matches("CONSUS_API_KEY"));
         assert!(OPENCODE_SCRUB.matches("OPENCODE_PERMISSION") && OPENCODE_SCRUB.matches("OPENCODE_ENABLE_EXA") && CLINE_SCRUB.matches("CLINE_GLOBAL_SETTINGS_PATH"));
+        // The two desktop apps: another config or profile, the folders the
+        // launcher sets, and the person's own key, which the launcher replaces.
+        for n in ["OPENCODE_CONFIG_DIR", "OPENCODE_DB", "EXA_API_KEY", "XDG_STATE_HOME", "CONSUS_API_KEY"] {
+            assert!(OPENCODE_DESKTOP_SCRUB.matches(n) && OPENWORK_SCRUB.matches(n), "{n}");
+        }
+        assert!(OPENWORK_SCRUB.matches("OPENWORK_SERVER_URL") && OPENWORK_SCRUB.matches("XDG_DATA_HOME"));
+        assert!(!OPENCODE_DESKTOP_SCRUB.matches("XDG_CONFIG_HOME"), "the person's other XDG tools keep theirs");
+        for n in ["PATH", "HOME", "SHELL"] {
+            assert!(!OPENCODE_DESKTOP_SCRUB.matches(n) && !OPENWORK_SCRUB.matches(n), "{n}");
+        }
     }
 
     /// Against the real droid on this machine (`droid` in ~/.local/bin):

@@ -177,40 +177,59 @@ fn service_path(home: &Path) -> PathBuf {
 /// `"disabled": true` in service.json, the person's other keys kept (V2's
 /// `opencode service set` writes the same file). 1.19.6 ignores it.
 fn write_service(home: &Path) -> Result<(), String> {
-    fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
-    let path = service_path(home);
-    let mut doc = read_object(&path)?;
-    if doc.get("disabled") == Some(&json!(true)) {
-        return Ok(());
-    }
-    doc.insert("disabled".into(), json!(true));
-    write_object(&path, doc)
+    set_service_key(&service_path(home), "disabled", json!(true))
 }
 
 /// Takes the launcher's `disabled` out of service.json, and the file with it
 /// when nothing else is left.
 fn remove_service(home: &Path) -> Result<(), String> {
-    let path = service_path(home);
+    unset_service_key(&service_path(home), "disabled")
+}
+
+/// Sets one key of a V2 service.json (the file `opencode service set`
+/// writes in a config folder), making its folder and keeping the other keys.
+/// Shared with OpenCode Desktop (opencode_desktop.rs). An unreadable file is
+/// an error and is left as it is.
+pub(crate) fn set_service_key(path: &Path, key: &str, value: Value) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let mut doc = read_object(path)?;
+    if doc.get(key) == Some(&value) {
+        return Ok(());
+    }
+    doc.insert(key.into(), value);
+    write_object(path, doc)
+}
+
+/// Takes one key out of a V2 service.json, and the file with it when
+/// nothing else is left.
+pub(crate) fn unset_service_key(path: &Path, key: &str) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
     }
-    let mut doc = read_object(&path)?;
-    if doc.remove("disabled").is_none() {
+    let mut doc = read_object(path)?;
+    if doc.remove(key).is_none() {
         return Ok(());
     }
     if doc.is_empty() {
-        return fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()));
+        return fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()));
     }
-    write_object(&path, doc)
+    write_object(path, doc)
 }
 
-fn no_models_message(t: &Target) -> String {
-    format!("No {} models for OpenCode are available to this key.", t.tag())
+fn no_models_message(t: &Target, tool: &str) -> String {
+    format!("No {} models for {tool} are available to this key.", t.tag())
 }
 
 /// Why OpenCode cannot be set up with this key, if it cannot.
 pub fn no_models(models_json: &Value, t: &Target) -> Option<String> {
-    models::at_level(models_json, t).is_empty().then(|| no_models_message(t))
+    no_models_for(models_json, t, "OpenCode")
+}
+
+/// The same check for another tool built on OpenCode, in its name.
+pub(crate) fn no_models_for(models_json: &Value, t: &Target, tool: &str) -> Option<String> {
+    models::at_level(models_json, t).is_empty().then(|| no_models_message(t, tool))
 }
 
 /// The portal's entry(), plus the guide's cost block from the gateway's
@@ -301,17 +320,30 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
     if lock.exists() {
         return Ok(false);
     }
+    write_file(&config_path(home), models_json, t, "OpenCode")?;
+    seed_npm(&profile_dir(home))?;
+    Ok(true)
+}
+
+/// Merges the launcher's keys into the opencode.json at `path`, making its
+/// folder: the policy document's static keys, its two `permission` keys,
+/// provider.consus, and model / small_model while they name a Consus model.
+/// The one writer of the Consus provider for every OpenCode-based tool
+/// (OpenCode Desktop, OpenWork), so they all offer the same models.
+/// `tool` names the tool in the no-models error.
+pub(crate) fn write_file(path: &Path, models_json: &Value, t: &Target, tool: &str) -> Result<(), String> {
     let own = by_maker(models_json, t);
     if own.is_empty() {
-        return Err(no_models_message(t));
+        return Err(no_models_message(t, tool));
     }
     let list = models::ordered(own, t.models.as_ref());
     let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
     let named = models::named(&list, t.models.as_ref()).map(|(id, _)| id.clone());
 
-    fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
-    let path = config_path(home);
-    let mut doc = read_object(&path)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let mut doc = read_object(path)?;
 
     doc.insert("$schema".into(), json!("https://opencode.ai/config.json"));
     let policy = crate::policy::policy();
@@ -339,9 +371,7 @@ pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -
     if consus_model(doc.get("small_model"), &ids).is_none() {
         doc.insert("small_model".into(), json!(format!("{PROVIDER}/{}", background(&list))));
     }
-    write_object(&path, doc)?;
-    seed_npm(&profile_dir(home))?;
-    Ok(true)
+    write_object(path, doc)
 }
 
 /// OpenCode 1.19.6 installs `@opencode-ai/plugin` from the npm registry
@@ -367,11 +397,16 @@ fn seed_npm(dir: &Path) -> Result<(), String> {
 /// and the user's other keys.
 pub fn remove_config(home: &Path) -> Result<(), String> {
     remove_service(home)?;
-    let path = config_path(home);
+    remove_file(&config_path(home))
+}
+
+/// remove_config's opencode.json part, for the file at `path` (OpenCode
+/// Desktop's and OpenWork's too).
+pub(crate) fn remove_file(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
     }
-    let mut doc = read_object(&path)?;
+    let mut doc = read_object(path)?;
     let mut changed = doc.get_mut("provider").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
     for k in ["model", "small_model"] {
         if doc.get(k).and_then(Value::as_str).is_some_and(|m| m.starts_with("consus/")) {
@@ -389,9 +424,14 @@ pub fn remove_config(home: &Path) -> Result<(), String> {
         changed = true;
     }
     if changed {
-        write_object(&path, doc)?;
+        write_object(path, doc)?;
     }
     Ok(())
+}
+
+/// Whether the opencode.json at `path` holds the launcher's provider.
+pub(crate) fn has_provider(path: &Path) -> bool {
+    read_object(path).is_ok_and(|d| d.get("provider").and_then(|p| p.get(PROVIDER)).is_some())
 }
 
 #[cfg(test)]

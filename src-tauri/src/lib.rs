@@ -9,6 +9,8 @@ mod factory;
 mod keychain;
 mod models;
 mod opencode;
+mod opencode_desktop;
+mod openwork;
 mod pi;
 mod policy;
 mod portal;

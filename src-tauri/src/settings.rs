@@ -19,8 +19,9 @@
 //   Tools            [tools] the tools shown, as an array or a
 //                    comma-separated string of: claude-desktop,
 //                    chatgpt-desktop, claude-code, codex-cli, pi, opencode,
-//                    cline, factory, vscode; absent, every tool but
-//                    OpenCode, Cline, Factory and VS Code, which are opt-in
+//                    opencode-desktop, openwork, cline, factory, vscode;
+//                    absent, every tool but OpenCode, OpenCode Desktop,
+//                    OpenWork, Cline, Factory and VS Code, which are opt-in
 //   OrgName          [org_name] shown in the launcher's header
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
 //                    from the machine: off (default) or on
@@ -53,13 +54,15 @@ use crate::models::{valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_
 pub const DOMAIN: &str = "io.consus.launcher";
 
 /// The portal's tool ids, and the launcher's key for each.
-const TOOL_IDS: [(&str, &str); 9] = [
+const TOOL_IDS: [(&str, &str); 11] = [
     ("claude-desktop", "desktop"),
     ("chatgpt-desktop", "chatgpt"),
     ("claude-code", "code"),
     ("codex-cli", "codex"),
     ("pi", "pi"),
     ("opencode", "opencode"),
+    ("opencode-desktop", "opencode-desktop"),
+    ("openwork", "openwork"),
     ("cline", "cline"),
     ("factory", "factory"),
     ("vscode", "vscode"),
@@ -70,8 +73,11 @@ const TOOL_IDS: [(&str, &str); 9] = [
 /// Code takes the key by a paste, which an admin should choose too. The
 /// portal's default (`fromDocument(null)`) leaves out the same tools.
 /// OpenCode and Cline take the key in their environment and cannot keep it
-/// from the commands their agent runs, so an admin should choose those too.
-const DEFAULT_OFF: [&str; 4] = ["factory", "vscode", "opencode", "cline"];
+/// from the commands their agent runs, so an admin should choose those too,
+/// and OpenCode Desktop for the same reason. OpenWork also copies the key
+/// into a file in its profile (openwork.rs), the one tool that puts it on
+/// disk.
+const DEFAULT_OFF: [&str; 6] = ["factory", "vscode", "opencode", "opencode-desktop", "openwork", "cline"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
