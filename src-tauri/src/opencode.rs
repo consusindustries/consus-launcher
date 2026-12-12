@@ -160,6 +160,20 @@ pub fn db_path(home: &Path) -> PathBuf {
     profile_dir(home).join("opencode.db")
 }
 
+/// The tile's own XDG state and data folders. OpenCode keeps its global
+/// files under XDG roots only (V2: packages/util/src/global-roots.ts; V1:
+/// packages/core/src/global.ts), with no OpenCode switch for them. State
+/// holds the TUI's prompt history (prompt-history.jsonl, every prompt typed)
+/// and its tabs; data holds logs, V1's auth.json and its repos. Without these,
+/// the tile's prompts and logs went to ~/.local/state/opencode and
+/// ~/.local/share/opencode, mixed with the person's own OpenCode (seen in the
+/// V2 2.5.1 VM run, 2026-12-11). Config (OPENCODE_CONFIG_DIR) and cache
+/// (where V1 keeps ripgrep) are left alone. Commands the agent runs inherit
+/// both, so a tool that follows XDG on macOS sees the profile's folders.
+pub fn xdg_dirs(home: &Path) -> [(&'static str, PathBuf); 2] {
+    [("XDG_STATE_HOME", profile_dir(home).join("state")), ("XDG_DATA_HOME", profile_dir(home).join("data"))]
+}
+
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
 }
@@ -582,6 +596,15 @@ mod tests {
         assert!(!profile_dir(&home).join("node_modules").exists());
         assert_eq!(read(&service_path(&home)), json!({ "disabled": true }), "V2's shared service stays off under the lock too");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn prompt_history_and_logs_stay_in_the_profile() {
+        let home = Path::new("/Users/x");
+        let dirs = xdg_dirs(home);
+        assert_eq!(dirs[0], ("XDG_STATE_HOME", profile_dir(home).join("state")));
+        assert_eq!(dirs[1], ("XDG_DATA_HOME", profile_dir(home).join("data")));
+        assert!(dirs.iter().all(|(_, p)| p.starts_with(profile_dir(home))), "never the person's ~/.local");
     }
 
     #[test]

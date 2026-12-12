@@ -567,6 +567,10 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             c.env("OPENCODE_CONFIG_DIR", opencode::profile_dir(&home)).env("CONSUS_API_KEY", key);
             // Its own database (opencode.rs, db_path).
             c.env("OPENCODE_DB", opencode::db_path(&home));
+            // Its own prompt history and logs (opencode.rs, xdg_dirs).
+            for (k, v) in opencode::xdg_dirs(&home) {
+                c.env(k, v);
+            }
             for (k, v) in crate::policy::policy().env_of("opencode") {
                 c.env(k, v);
             }
