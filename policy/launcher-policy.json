@@ -364,6 +364,49 @@
         "lock": "Managed `opencode.json` from the portal, the same file as OpenCode's"
       }
     },
+    "cline": {
+      "name": "Cline CLI",
+      "file": "providers.json in the launcher's own Cline folder (CLINE_DIR), without the key, which Cline reads from OPENAI_API_KEY in its environment; global-settings.json beside it, which carries settings and by_web_access, merged into the person's other keys (the launcher records what it added and takes out only that); plus that environment, with CLINE_SANDBOX_DATA_DIR naming the folder's own data directory. Cline offers no lock.",
+      "settings": {
+        "telemetryOptOut": true
+      },
+      "env": {
+        "CLINE_TELEMETRY_DISABLED": "1",
+        "CLINE_NO_AUTO_UPDATE": "1",
+        "CLINE_SESSION_BACKEND_MODE": "local",
+        "CLINE_SANDBOX": "1",
+        "DO_NOT_TRACK": "1",
+        "E2E_TEST": "true"
+      },
+      "by_web_access": {
+        "off": {
+          "disabledTools": [
+            "fetch_web_content"
+          ],
+          "tools": {
+            "web_search": {
+              "enabled": false
+            }
+          }
+        },
+        "on": {
+          "tools": {
+            "web_search": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      "lock": null,
+      "readme": {
+        "telemetry": "Off: telemetry (also `DO_NOT_TRACK=1` and `telemetryOptOut` in its settings), auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release), and the models.dev catalog at session start. Not off: the models.dev catalog and Cline's recommended-model list from api.cline.bot, at interactive start and in the model picker, which Cline 3.0.76 offers no setting for",
+        "web_search": "Off in the file; Cline has no such tool on an OpenAI-compatible provider",
+        "web_fetch": "None / any host",
+        "shell": "Not restricted: Cline has no sandbox",
+        "leaves_machine": "At interactive start and in the model picker: the public model catalog from models.dev, and Cline's recommended-model list from api.cline.bot (GET /api/v1/ai/cline/recommended-models). Both are downloads with no prompts, code, key or ids; Cline 3.0.76 has no setting for either. Observed in a VM with these settings (packet capture, 2026-12-11): non-interactive runs reach only the gateway",
+        "lock": "Cline offers no lock; a container or the network edge"
+      }
+    },
     "factory": {
       "name": "Factory",
       "file": "settings.json in the launcher's own Factory home (FACTORY_HOME_OVERRIDE), plus an org-level file the launcher names in FACTORY_ORG_MANAGED_SETTINGS_LOCAL_PATH that carries lock_only.required, the web-access sandbox, and the default models; the lock is Factory's machine-wide settings.json, which carries settings, the models, the default models and lock_only.required. macOS only.",

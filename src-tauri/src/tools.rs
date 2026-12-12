@@ -23,7 +23,7 @@ pub(crate) mod vscode;
 mod win;
 use connectors::{launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
 use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB, OPENCODE_DESKTOP_SCRUB};
-use crate::{chatgpt, claude_code, codex, config, factory, keychain, opencode, opencode_desktop, pi, settings};
+use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, opencode, opencode_desktop, pi, settings};
 
 /// Claude Desktop runs the launcher binary under this name to fetch the key.
 pub const HELPER_NAME: &str = "claude-key-helper";
@@ -37,6 +37,8 @@ pub const CODEX_HELPER_NAME: &str = "codex-key-helper";
 pub const FACTORY_HELPER_NAME: &str = "factory-key-helper";
 /// OpenCode's Terminal script runs it under this name, for the bare key.
 pub const OPENCODE_HELPER_NAME: &str = "opencode-key-helper";
+/// Cline's Terminal script runs it under this name, for the bare key.
+pub const CLINE_HELPER_NAME: &str = "cline-key-helper";
 const TERMINAL_APP: &str = "/System/Applications/Utilities/Terminal.app";
 
 /// Where a key helper lives: a link to this binary, named for its caller.
@@ -50,13 +52,14 @@ fn helper_path(dir: &Path, helper: &str) -> PathBuf {
 }
 
 /// Every key helper, by the name its tool runs it under.
-pub const HELPERS: [&str; 6] = [HELPER_NAME, CODE_HELPER_NAME, CODEX_HELPER_NAME, PI_HELPER_NAME, FACTORY_HELPER_NAME, OPENCODE_HELPER_NAME];
+pub const HELPERS: [&str; 7] =
+    [HELPER_NAME, CODE_HELPER_NAME, CODEX_HELPER_NAME, PI_HELPER_NAME, FACTORY_HELPER_NAME, OPENCODE_HELPER_NAME, CLINE_HELPER_NAME];
 
 /// Puts all the key helpers in `dir`, whatever the lock state and whichever
 /// tools the org allows. A machine-wide lock (MDM) names one of these paths,
 /// and under a lock the launcher writes no tool settings, so without this
 /// the helper the lock points at would never exist. They are links to this
-/// binary, so all six cost nothing.
+/// binary, so they cost nothing.
 pub fn write_helpers_in(dir: &Path) -> Result<(), String> {
     let failed: Vec<String> = HELPERS
         .into_iter()
@@ -95,6 +98,8 @@ const PI_ICON: &str = include_str!("../assets/pi.svg");
 const FACTORY_ICON: &str = include_str!("../assets/factory.svg");
 /// OpenCode's mark from its source (packages/identity/mark.svg), rounded.
 pub(crate) const OPENCODE_ICON: &str = include_str!("../assets/opencode.svg");
+/// Cline's app icon from its source (assets/branding/cline-app-icon.svg).
+pub(crate) const CLINE_ICON: &str = include_str!("../assets/cline.svg");
 
 fn svg_icon(svg: &str) -> String {
     format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
@@ -109,12 +114,23 @@ pub enum Tool {
     Pi,
     OpenCode,
     OpenCodeDesktop,
+    Cline,
     Factory,
     VsCode,
 }
 
-const TOOLS: [Tool; 9] =
-    [Tool::Desktop, Tool::ChatGpt, Tool::Code, Tool::Codex, Tool::Pi, Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Factory, Tool::VsCode];
+const TOOLS: [Tool; 10] = [
+    Tool::Desktop,
+    Tool::ChatGpt,
+    Tool::Code,
+    Tool::Codex,
+    Tool::Pi,
+    Tool::OpenCode,
+    Tool::OpenCodeDesktop,
+    Tool::Cline,
+    Tool::Factory,
+    Tool::VsCode,
+];
 
 fn key(t: Tool) -> &'static str {
     match t {
@@ -125,6 +141,7 @@ fn key(t: Tool) -> &'static str {
         Tool::Pi => "pi",
         Tool::OpenCode => "opencode",
         Tool::OpenCodeDesktop => "opencode-desktop",
+        Tool::Cline => "cline",
         Tool::Factory => "factory",
         Tool::VsCode => "vscode",
     }
@@ -139,6 +156,7 @@ fn name(t: Tool) -> &'static str {
         Tool::Pi => "Pi",
         Tool::OpenCode => "OpenCode",
         Tool::OpenCodeDesktop => opencode_desktop::NAME,
+        Tool::Cline => "Cline",
         Tool::Factory => "Factory",
         Tool::VsCode => "VS Code",
     }
@@ -191,7 +209,7 @@ fn app_spec(t: Tool) -> Option<AppSpec> {
             bundle: "ai.opencode.desktop",
             process: "OpenCode",
         }),
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Factory | Tool::VsCode => None,
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => None,
     }
 }
 
@@ -586,7 +604,7 @@ fn org_policy(t: Tool) -> bool {
         Tool::Factory => factory_policy(),
         Tool::OpenCode | Tool::OpenCodeDesktop => opencode_policy(),
         Tool::VsCode => vscode_policy(),
-        Tool::ChatGpt | Tool::Codex | Tool::Pi => false,
+        Tool::ChatGpt | Tool::Codex | Tool::Pi | Tool::Cline => false,
     }
 }
 
@@ -618,6 +636,7 @@ fn no_models(t: Tool, models: &Value, target: &Target) -> Option<String> {
         Tool::Pi => pi::no_models(models, target),
         Tool::OpenCode => opencode::no_models(models, target),
         Tool::OpenCodeDesktop => opencode_desktop::no_models(models, target),
+        Tool::Cline => cline::no_models(models, target),
         Tool::Factory => factory::no_models(models, target),
         Tool::VsCode => crate::vscode::no_models(models, target),
     }
@@ -649,7 +668,7 @@ pub async fn detect_tools(app: AppHandle, models: Option<Value>) -> HashMap<Stri
                 ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: None }
             } else {
                 let installed = terminal_cli(&app, t).is_some();
-                // Pi, OpenCode and Factory have logos of their own and the ChatGPT app
+                // Pi, OpenCode, Cline and Factory have logos of their own and the ChatGPT app
                 // carries Codex's; Claude Code, or Codex without that app,
                 // opens in Terminal, so it wears Terminal's icon.
                 let codex_png = app_spec(Tool::ChatGpt)
@@ -660,6 +679,7 @@ pub async fn detect_tools(app: AppHandle, models: Option<Value>) -> HashMap<Stri
                     (Tool::Pi, _) => Some(svg_icon(PI_ICON)),
                     (Tool::Factory, _) => Some(svg_icon(FACTORY_ICON)),
                     (Tool::OpenCode, _) => Some(svg_icon(OPENCODE_ICON)),
+                    (Tool::Cline, _) => Some(svg_icon(CLINE_ICON)),
                     (Tool::Codex, Some(png)) => cached_icon(t, &png).or_else(|| image_icon(&app, t, &png)),
                     _ => app_icon(&app, t, Path::new(TERMINAL_APP)),
                 };
@@ -942,7 +962,7 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
             env.extend(crate::policy::policy().env_of(key(t)).into_iter().map(|(n, v)| (n, v.into())));
             env.push(("CONSUS_API_KEY".into(), k.into()));
         }
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
     }
 
     // The app's own output is not the launcher's to read or keep.
@@ -1045,6 +1065,7 @@ fn terminal_process(t: Tool) -> Option<&'static str> {
         Tool::Codex => Some("codex"),
         Tool::Pi => Some("pi"),
         Tool::OpenCode => Some("opencode"),
+        Tool::Cline => Some("cline"),
         Tool::Factory => Some("droid"),
         Tool::Desktop | Tool::ChatGpt | Tool::OpenCodeDesktop | Tool::VsCode => None,
     }
@@ -1154,6 +1175,10 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
             stop_opencode_desktop_engine(home);
             opencode_desktop::remove_config(home)
         }
+        Tool::Cline => {
+            stop_cline_hub(home);
+            cline::remove_config(home)
+        }
         Tool::Factory => factory::remove_config(home),
         Tool::VsCode => crate::vscode::remove_config(home),
     }
@@ -1220,6 +1245,55 @@ fn watch_opencode_desktop_engine(app: &AppHandle, s: &AppSpec, home: &Path, laun
         t,
         "OpenCode Desktop did not start its engine in the launcher's profile, so the launcher closed it. This happens when your login shell is slow to start or is nushell.",
     );
+}
+
+/// Stops the Cline hub registered in the launcher's Cline profile, so no
+/// process keeps an old key and the next run starts one with the current
+/// key (cline.rs, the hub). Never one the user's own ~/.cline registered.
+pub(crate) fn stop_cline_hub(home: &Path) {
+    let Some(hub) = cline::read_hub(home) else {
+        return;
+    };
+    let asked = ask_hub_to_stop(&hub);
+    if let Some(pid) = hub.pid {
+        let gone = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                if !pid_alive(pid) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            !pid_alive(pid)
+        };
+        if !(asked && gone(3000)) && pid_alive(pid) && command_line(pid).is_some_and(|c| cline::is_hub_command(&c)) {
+            end_process(pid);
+            gone(2000);
+        }
+    }
+    cline::forget_hub(home);
+}
+
+/// POST /shutdown with the hub's own token, as `cline hub stop` does.
+fn ask_hub_to_stop(hub: &cline::Hub) -> bool {
+    use std::io::Write;
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Some(addr) = (hub.host.as_str(), hub.port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        return false;
+    };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(cline::shutdown_request(hub).as_bytes()).is_err() {
+        return false;
+    }
+    let mut head = [0u8; 16];
+    let n = s.read(&mut head).unwrap_or(0);
+    // 2xx; a reset before the answer still means it is going (its
+    // teardown races the reply, hub-websocket-server.ts:596-602).
+    n == 0 || String::from_utf8_lossy(&head[..n]).split_whitespace().nth(1).is_some_and(|c| c.starts_with('2'))
 }
 
 #[cfg(not(windows))]
@@ -1302,7 +1376,7 @@ fn holds_launcher_config(home: &Path, t: Tool) -> bool {
         Tool::Desktop => config::has_claude_desktop(home),
         Tool::ChatGpt => chatgpt::has_config(home),
         Tool::OpenCodeDesktop => opencode_desktop::has_config(home),
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Factory | Tool::VsCode => false,
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => false,
     }
 }
 
@@ -1524,8 +1598,8 @@ mod tests {
         }
         assert_eq!(no_models(Tool::Pi, &none, &t).as_deref(), Some("No ITAR models for Pi are available to this key."));
         assert!(
-            turned_off(&allowing(None)) == [Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Factory, Tool::VsCode],
-            "greyed tools keep their settings; OpenCode, OpenCode Desktop, Factory and VS Code are opt-in"
+            turned_off(&allowing(None)) == [Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Cline, Tool::Factory, Tool::VsCode],
+            "greyed tools keep their settings; OpenCode, OpenCode Desktop, Cline, Factory and VS Code are opt-in"
         );
         assert_eq!(no_models(Tool::OpenCodeDesktop, &none, &t).as_deref(), Some("No ITAR models for OpenCode Desktop are available to this key."));
         let claude = json!([{ "id": "consus/claude-opus-5:itar" }]);
@@ -1543,12 +1617,12 @@ mod tests {
     #[test]
     fn only_the_tools_left_out_are_turned_off() {
         assert!(
-            turned_off(&allowing(None)) == [Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Factory, Tool::VsCode],
+            turned_off(&allowing(None)) == [Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Cline, Tool::Factory, Tool::VsCode],
             "with no list, every tool but the opt-in ones"
         );
         assert!(turned_off(&allowing(Some(TOOLS.map(key).to_vec()))).is_empty());
         let off: Vec<&str> = turned_off(&allowing(Some(vec!["code", "codex"]))).into_iter().map(key).collect();
-        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "opencode-desktop", "factory", "vscode"]);
+        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "opencode-desktop", "cline", "factory", "vscode"]);
     }
 
     #[test]
@@ -1573,6 +1647,7 @@ mod tests {
         pi::write_config(&home, &helper, &models, &t).unwrap();
         assert!(opencode::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
         assert!(opencode_desktop::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
+        cline::write_config(&home, &models, &t).unwrap();
         factory::write_config(&home, &helper, &models, &t).unwrap();
         crate::vscode::write_config(&home, &models, &t).unwrap();
         let entries = || fs::read_dir(&desktop_entry).map_or(0, |d| d.filter(|e| e.as_ref().unwrap().file_name() != "_meta.json").count());
@@ -1596,6 +1671,8 @@ mod tests {
         let ocd = fs::read_to_string(home.join(".opencode-desktop-consus-gateway/opencode.json")).unwrap();
         assert!(!ocd.contains("Consus Gateway"), "OpenCode Desktop's provider is gone: {ocd}");
         assert!(!opencode_desktop::has_config(&home));
+        let cl = fs::read_to_string(home.join(".cline-consus-gateway/data/settings/providers.json")).unwrap();
+        assert!(!cl.contains("openai-compatible"), "Cline's provider is gone: {cl}");
         let droid = fs::read_to_string(home.join(".factory-consus-gateway/.factory/settings.json")).unwrap();
         assert!(!droid.contains("custom:consus-"), "Factory's models are gone: {droid}");
         assert!(!home.join(".factory-consus-gateway/.factory/consus-org-settings.json").exists());

@@ -5,8 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 
 const PORTAL_URL = "https://portal.consus.io";
 // Tools the launcher detects, configures, and launches.
-type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "opencode-desktop" | "factory" | "vscode";
-const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "opencode-desktop", "factory", "vscode"];
+type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "opencode-desktop" | "cline" | "factory" | "vscode";
+const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "opencode-desktop", "cline", "factory", "vscode"];
 const DOWNLOAD: Record<Tool, string> = {
   desktop: "https://claude.ai/download",
   chatgpt: "https://openai.com/chatgpt/download/",
@@ -15,6 +15,7 @@ const DOWNLOAD: Record<Tool, string> = {
   pi: "https://pi.dev",
   opencode: "https://opencode.ai",
   "opencode-desktop": "https://opencode.ai/download",
+  cline: "https://cline.bot/cli",
   factory: "https://factory.ai",
   vscode: "https://code.visualstudio.com/download",
 };
@@ -26,6 +27,7 @@ const NOT_INSTALLED: Record<Tool, string> = {
   pi: "Not installed · get it from pi.dev",
   opencode: "Not installed · get it from opencode.ai",
   "opencode-desktop": "Not installed · get it from opencode.ai/download",
+  cline: "Not installed · get it from cline.bot",
   factory: "Not installed · get it from factory.ai",
   vscode: "Not installed · get it from code.visualstudio.com",
 };
@@ -169,7 +171,7 @@ function renderSettings(s: SettingsView): void {
   const v = s.values;
   const rows: [Field, string, string][] = v
     ? [
-        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but OpenCode, OpenCode Desktop, Factory and VS Code"],
+        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but OpenCode, OpenCode Desktop, Cline, Factory and VS Code"],
         ["level", "Compliance", v.level],
         ["web_access", "Web access", v.web_access ? "On" : "Off"],
         ["connectors", "Connectors", v.connectors.join(", ") || "None"],
