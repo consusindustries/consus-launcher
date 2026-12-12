@@ -150,6 +150,12 @@ fn policy_env(id: &str) -> String {
     crate::policy::policy().env_of(id).into_iter().map(|(k, v)| format!(" {k}=\"{v}\"")).collect()
 }
 
+/// OpenCode's environment: the policy document's, and its own database
+/// (opencode.rs, db_path).
+fn opencode_env(home: &Path) -> String {
+    format!("{} OPENCODE_DB=\"{}\"", policy_env("opencode"), opencode::db_path(home).display())
+}
+
 /// Cline's environment: the policy document's, and the data folder its
 /// CLINE_SANDBOX names, which is the profile's own (cline.rs, the hub).
 fn cline_env(home: &Path) -> String {
@@ -284,7 +290,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             // An npm install is a Node script; its node sits next to it.
             let bin = cli.parent().ok_or("OpenCode is not installed.")?;
             let profile = opencode::profile_dir(&home);
-            Ok(key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, bin, "OPENCODE_CONFIG_DIR", &profile, &policy_env("opencode"), &cli))
+            Ok(key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, bin, "OPENCODE_CONFIG_DIR", &profile, &opencode_env(&home), &cli))
         }
         Tool::Cline => {
             let cli = cli(app, "cline").ok_or("Cline is not installed.")?;
@@ -387,9 +393,10 @@ mod tests {
     fn opencode_and_cline_scripts_fetch_the_key_into_the_tools_environment_only() {
         let p = |s: &str| PathBuf::from(s);
         let (work, helper, bin) = (p("/Users/x/Consus"), p("/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper"), p("/Users/x/.local/bin"));
-        let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &policy_env("opencode"), &p("/Users/x/.local/bin/opencode"));
+        let s = key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, &bin, "OPENCODE_CONFIG_DIR", &p("/Users/x/.opencode-consus-gateway"), &opencode_env(&p("/Users/x")), &p("/Users/x/.local/bin/opencode"));
+        // OPENCODE_DB, last: its own database, so a V2 install elsewhere on the Mac cannot break it.
         assert!(s.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((OPENCODE|EXA)[A-Za-z0-9_]*)=\""), "{s}");
-        assert!(s.contains(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\"; clear; exec \"/Users/x/.local/bin/opencode\""), "{s}");
+        assert!(s.contains(&format!(" CONSUS_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/opencode-key-helper\")\" || exit 1; export PATH=\"/Users/x/.local/bin:$PATH\" CONSUS_API_KEY OPENCODE_CONFIG_DIR=\"/Users/x/.opencode-consus-gateway\" OPENCODE_DISABLE_AUTOUPDATE=\"1\" OPENCODE_DISABLE_DEFAULT_PLUGINS=\"1\" OPENCODE_DISABLE_FREE_MODELS=\"1\" OPENCODE_DISABLE_LSP_DOWNLOAD=\"1\" OPENCODE_DISABLE_MODELS_FETCH=\"1\" OPENCODE_DB=\"{}\"; clear; exec \"/Users/x/.local/bin/opencode\"", opencode::db_path(&p("/Users/x")).display())), "{s}");
         let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &cline_env(&p("/Users/x")), &p("/Users/x/.local/bin/cline"));
         assert!(c.contains("(CLINE|OPENAI)[A-Za-z0-9_]*"), "{c}");
         // CLINE_SANDBOX keeps interactive runs off the hub; its data folder is the profile's own, so nothing moves.

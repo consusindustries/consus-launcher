@@ -150,6 +150,16 @@ const BACKGROUND_PREFERENCE: [&str; 8] = [
     "gpt-4.1-mini",
 ];
 
+/// The launcher's own OpenCode database, set through OPENCODE_DB (read by
+/// 1.19.6 at packages/core/src/database/database.ts:44-46, and by 2.5.1).
+/// Without it OpenCode uses ~/.local/share/opencode/opencode.db, shared by
+/// every OpenCode on the Mac: a V2 install (the desktop app) migrates that
+/// file to a schema V1 refuses ("Database is not empty and has no session
+/// table"), and the tile's history would mix with the person's own.
+pub fn db_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("opencode.db")
+}
+
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
 }

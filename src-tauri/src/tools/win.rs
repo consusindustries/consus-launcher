@@ -565,6 +565,8 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             let mut c = cli_command(&exe);
             scrub(&mut c, |n| super::terminal::OPENCODE_SCRUB.matches(n));
             c.env("OPENCODE_CONFIG_DIR", opencode::profile_dir(&home)).env("CONSUS_API_KEY", key);
+            // Its own database (opencode.rs, db_path).
+            c.env("OPENCODE_DB", opencode::db_path(&home));
             for (k, v) in crate::policy::policy().env_of("opencode") {
                 c.env(k, v);
             }
