@@ -22,8 +22,8 @@ pub(crate) mod vscode;
 #[cfg(windows)]
 mod win;
 use connectors::{launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
-use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB};
-use crate::{chatgpt, claude_code, codex, config, factory, keychain, opencode, pi, settings};
+use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB, OPENCODE_DESKTOP_SCRUB};
+use crate::{chatgpt, claude_code, codex, config, factory, keychain, opencode, opencode_desktop, pi, settings};
 
 /// Claude Desktop runs the launcher binary under this name to fetch the key.
 pub const HELPER_NAME: &str = "claude-key-helper";
@@ -108,11 +108,13 @@ pub enum Tool {
     Codex,
     Pi,
     OpenCode,
+    OpenCodeDesktop,
     Factory,
     VsCode,
 }
 
-const TOOLS: [Tool; 8] = [Tool::Desktop, Tool::ChatGpt, Tool::Code, Tool::Codex, Tool::Pi, Tool::OpenCode, Tool::Factory, Tool::VsCode];
+const TOOLS: [Tool; 9] =
+    [Tool::Desktop, Tool::ChatGpt, Tool::Code, Tool::Codex, Tool::Pi, Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Factory, Tool::VsCode];
 
 fn key(t: Tool) -> &'static str {
     match t {
@@ -122,6 +124,7 @@ fn key(t: Tool) -> &'static str {
         Tool::Codex => "codex",
         Tool::Pi => "pi",
         Tool::OpenCode => "opencode",
+        Tool::OpenCodeDesktop => "opencode-desktop",
         Tool::Factory => "factory",
         Tool::VsCode => "vscode",
     }
@@ -135,6 +138,7 @@ fn name(t: Tool) -> &'static str {
         Tool::Codex => "Codex",
         Tool::Pi => "Pi",
         Tool::OpenCode => "OpenCode",
+        Tool::OpenCodeDesktop => opencode_desktop::NAME,
         Tool::Factory => "Factory",
         Tool::VsCode => "VS Code",
     }
@@ -145,9 +149,11 @@ fn tool_from_key(k: &str) -> Option<Tool> {
 }
 
 /// Whether this platform has the tool at all: Factory is macOS only until
-/// its Windows release (docs/factory.md).
+/// its Windows release (docs/factory.md); OpenCode Desktop because on
+/// Windows its engine always registers as the person's own
+/// (opencode_desktop.rs).
 fn offered(t: Tool) -> bool {
-    !(cfg!(windows) && t == Tool::Factory)
+    !(cfg!(windows) && matches!(t, Tool::Factory | Tool::OpenCodeDesktop))
 }
 
 /// A GUI app in a bundle that the launcher may quit and place by name. A
@@ -175,6 +181,15 @@ fn app_spec(t: Tool) -> Option<AppSpec> {
             exec: "ChatGPT",
             bundle: "com.openai.codex",
             process: "ChatGPT",
+        }),
+        // electron-builder's names for productName OpenCode, appId
+        // ai.opencode.desktop (packages/desktop/electron-builder.config.ts,
+        // v2.5.1). Its engine runs as opencode-cli, a separate process.
+        Tool::OpenCodeDesktop => Some(AppSpec {
+            app_name: "OpenCode.app",
+            exec: "OpenCode",
+            bundle: "ai.opencode.desktop",
+            process: "OpenCode",
         }),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Factory | Tool::VsCode => None,
     }
@@ -569,7 +584,7 @@ fn org_policy(t: Tool) -> bool {
         Tool::Code => claude_code_policy(),
         Tool::Desktop => claude_desktop_policy(),
         Tool::Factory => factory_policy(),
-        Tool::OpenCode => opencode_policy(),
+        Tool::OpenCode | Tool::OpenCodeDesktop => opencode_policy(),
         Tool::VsCode => vscode_policy(),
         Tool::ChatGpt | Tool::Codex | Tool::Pi => false,
     }
@@ -602,6 +617,7 @@ fn no_models(t: Tool, models: &Value, target: &Target) -> Option<String> {
         Tool::ChatGpt | Tool::Codex => chatgpt::no_models(models, target),
         Tool::Pi => pi::no_models(models, target),
         Tool::OpenCode => opencode::no_models(models, target),
+        Tool::OpenCodeDesktop => opencode_desktop::no_models(models, target),
         Tool::Factory => factory::no_models(models, target),
         Tool::VsCode => crate::vscode::no_models(models, target),
     }
@@ -895,7 +911,7 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
     // Configure only once the app is not running: these apps rewrite their
     // config on the way out. The key reaches each app the way its format
     // allows without ever being written to a file.
-    let mut env: Option<(&str, String)> = None;
+    let mut env: Vec<(String, std::ffi::OsString)> = Vec::new();
     match t {
         Tool::Desktop if policy => {}
         Tool::Desktop => {
@@ -912,28 +928,51 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
                 let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
             chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
-            env = Some(("CONSUS_API_KEY", k));
+            env.push(("CONSUS_API_KEY".into(), k.into()));
+        }
+        // Its own profile, port and database, with the key in its
+        // environment, which its engine inherits. Under the managed config
+        // no opencode.json is written, as for the CLI.
+        Tool::OpenCodeDesktop => {
+            let k = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            opencode_desktop::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+            // One left by an earlier run holds the key and settings it started with.
+            stop_opencode_desktop_engine(&home);
+            env.extend(opencode_desktop::profile_env(&home).into_iter().map(|(n, p)| (n.to_string(), p.into_os_string())));
+            env.extend(crate::policy::policy().env_of(key(t)).into_iter().map(|(n, v)| (n, v.into())));
+            env.push(("CONSUS_API_KEY".into(), k.into()));
         }
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
     }
 
     // The app's own output is not the launcher's to read or keep.
     let mut cmd = Command::new(&bin);
+    if t == Tool::OpenCodeDesktop {
+        cmd.args(opencode_desktop::APP_ARGS);
+    }
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     // The launcher's own Claude session must not leak into either app, and
     // ChatGPT's embedded Codex must not read another home or endpoint.
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
-        if inherited_claude_var(&name) || (t == Tool::ChatGpt && CODEX_SCRUB.matches(&name)) {
+        let scrubbed = match t {
+            Tool::ChatGpt => CODEX_SCRUB.matches(&name),
+            Tool::OpenCodeDesktop => OPENCODE_DESKTOP_SCRUB.matches(&name),
+            _ => false,
+        };
+        if inherited_claude_var(&name) || scrubbed {
             cmd.env_remove(k);
         }
     }
-    if let Some((k, v)) = env {
-        cmd.env(k, v);
-    }
+    cmd.envs(env);
     let before = running_pids(s.process);
+    let launched = SystemTime::now();
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     let (pid, started) = (child.id(), Instant::now());
+    if t == Tool::OpenCodeDesktop {
+        let (handle, home) = (app.clone(), home.clone());
+        thread::spawn(move || watch_opencode_desktop_engine(&handle, &s, &home, launched));
+    }
     let handle = app.clone();
     track(&app, Running { tool: t, pid, terminal: None }, move || {
         if let Err(e) = place_window(t, &s, &rect) {
@@ -1007,7 +1046,7 @@ fn terminal_process(t: Tool) -> Option<&'static str> {
         Tool::Pi => Some("pi"),
         Tool::OpenCode => Some("opencode"),
         Tool::Factory => Some("droid"),
-        Tool::Desktop | Tool::ChatGpt | Tool::VsCode => None,
+        Tool::Desktop | Tool::ChatGpt | Tool::OpenCodeDesktop | Tool::VsCode => None,
     }
 }
 
@@ -1111,9 +1150,107 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
         Tool::Codex => codex::remove_config(home),
         Tool::Pi => pi::remove_config(home),
         Tool::OpenCode => opencode::remove_config(home),
+        Tool::OpenCodeDesktop => {
+            stop_opencode_desktop_engine(home);
+            opencode_desktop::remove_config(home)
+        }
         Tool::Factory => factory::remove_config(home),
         Tool::VsCode => crate::vscode::remove_config(home),
     }
+}
+
+/// Stops the engine registered in OpenCode Desktop's launcher profile, so
+/// no process keeps an old key and the next app starts one with the current
+/// key and settings (opencode_desktop.rs). Only a process that is still the
+/// app's engine: the pid comes from a file and may have been reused. Never
+/// one the person's own OpenCode registered.
+pub(crate) fn stop_opencode_desktop_engine(home: &Path) {
+    if let Some(pid) = opencode_desktop::registered_pid(&opencode_desktop::registration_path(home)) {
+        stop_engine(pid, opencode_desktop::is_engine_command);
+    }
+    opencode_desktop::forget_registration(home);
+}
+
+/// SIGTERM (V2's service exits on it and drops its registration), then
+/// waits up to two seconds.
+fn stop_engine(pid: u32, is_engine: fn(&str) -> bool) {
+    if pid_alive(pid) && command_line(pid).is_some_and(|c| is_engine(&c)) {
+        end_process(pid);
+        let end = Instant::now() + Duration::from_secs(2);
+        while pid_alive(pid) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// How long OpenCode Desktop may take to register its engine in the
+/// launcher's profile: the first start after an update stages and scans a
+/// 200 MB binary.
+const ENGINE_WAIT: Duration = Duration::from_secs(60);
+
+/// After the launcher starts OpenCode Desktop, waits for its engine to
+/// register in the launcher's profile. If the app dropped the profile's
+/// state folder (its login-shell probe failed: opencode_desktop.rs), its
+/// engine registers as the person's own service instead. Then the launcher
+/// quits the app, stops an engine the app registered in the person's state
+/// folder since the launch (only one run from the app's staged CLI), and says
+/// why on the tile.
+fn watch_opencode_desktop_engine(app: &AppHandle, s: &AppSpec, home: &Path, launched: SystemTime) {
+    let t = Tool::OpenCodeDesktop;
+    let start = Instant::now();
+    while start.elapsed() < ENGINE_WAIT {
+        if opencode_desktop::registration_path(home).exists() || running_pids(s.process).is_empty() {
+            return;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    if opencode_desktop::registration_path(home).exists() || running_pids(s.process).is_empty() {
+        return;
+    }
+    let _ = quit_and_wait(t, s);
+    let theirs = opencode_desktop::default_registration_path(home);
+    let since_launch = fs::metadata(&theirs).and_then(|m| m.modified()).is_ok_and(|m| m >= launched);
+    if since_launch {
+        if let Some(pid) = opencode_desktop::registered_pid(&theirs) {
+            stop_engine(pid, opencode_desktop::is_app_engine_command);
+        }
+    }
+    notice(
+        app,
+        t,
+        "OpenCode Desktop did not start its engine in the launcher's profile, so the launcher closed it. This happens when your login shell is slow to start or is nushell.",
+    );
+}
+
+#[cfg(not(windows))]
+fn pid_alive(pid: u32) -> bool {
+    alive(pid)
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    win::alive(pid)
+}
+
+#[cfg(not(windows))]
+fn command_line(pid: u32) -> Option<String> {
+    let o = Command::new("ps").args(["-ww", "-p", &pid.to_string(), "-o", "command="]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|c| !c.is_empty())
+}
+
+#[cfg(windows)]
+fn command_line(pid: u32) -> Option<String> {
+    win::command_line(pid)
+}
+
+#[cfg(not(windows))]
+fn end_process(pid: u32) {
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+}
+
+#[cfg(windows)]
+fn end_process(pid: u32) {
+    win::end_tree(pid);
 }
 
 /// The launcher's home folder and ChatGPT catalog.
@@ -1164,6 +1301,7 @@ fn holds_launcher_config(home: &Path, t: Tool) -> bool {
     match t {
         Tool::Desktop => config::has_claude_desktop(home),
         Tool::ChatGpt => chatgpt::has_config(home),
+        Tool::OpenCodeDesktop => opencode_desktop::has_config(home),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Factory | Tool::VsCode => false,
     }
 }
@@ -1385,7 +1523,11 @@ mod tests {
             assert!(no_models(tool, &none, &t).is_some_and(|m| m.contains("ITAR")), "{}", key(tool));
         }
         assert_eq!(no_models(Tool::Pi, &none, &t).as_deref(), Some("No ITAR models for Pi are available to this key."));
-        assert!(turned_off(&allowing(None)) == [Tool::OpenCode, Tool::Factory, Tool::VsCode], "greyed tools keep their settings; OpenCode, Factory and VS Code are opt-in");
+        assert!(
+            turned_off(&allowing(None)) == [Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Factory, Tool::VsCode],
+            "greyed tools keep their settings; OpenCode, OpenCode Desktop, Factory and VS Code are opt-in"
+        );
+        assert_eq!(no_models(Tool::OpenCodeDesktop, &none, &t).as_deref(), Some("No ITAR models for OpenCode Desktop are available to this key."));
         let claude = json!([{ "id": "consus/claude-opus-5:itar" }]);
         assert_eq!(no_models(Tool::Desktop, &claude, &t), None);
         assert!(no_models(Tool::ChatGpt, &claude, &t).is_some(), "a Claude model is no use to ChatGPT");
@@ -1400,10 +1542,13 @@ mod tests {
 
     #[test]
     fn only_the_tools_left_out_are_turned_off() {
-        assert!(turned_off(&allowing(None)) == [Tool::OpenCode, Tool::Factory, Tool::VsCode], "with no list, every tool but the opt-in ones");
+        assert!(
+            turned_off(&allowing(None)) == [Tool::OpenCode, Tool::OpenCodeDesktop, Tool::Factory, Tool::VsCode],
+            "with no list, every tool but the opt-in ones"
+        );
         assert!(turned_off(&allowing(Some(TOOLS.map(key).to_vec()))).is_empty());
         let off: Vec<&str> = turned_off(&allowing(Some(vec!["code", "codex"]))).into_iter().map(key).collect();
-        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "factory", "vscode"]);
+        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "opencode-desktop", "factory", "vscode"]);
     }
 
     #[test]
@@ -1427,6 +1572,7 @@ mod tests {
         codex::write_config(&home, &models, None, &t).unwrap();
         pi::write_config(&home, &helper, &models, &t).unwrap();
         assert!(opencode::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
+        assert!(opencode_desktop::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
         factory::write_config(&home, &helper, &models, &t).unwrap();
         crate::vscode::write_config(&home, &models, &t).unwrap();
         let entries = || fs::read_dir(&desktop_entry).map_or(0, |d| d.filter(|e| e.as_ref().unwrap().file_name() != "_meta.json").count());
@@ -1447,6 +1593,9 @@ mod tests {
         assert!(!pi_models().contains("consus"));
         let oc = fs::read_to_string(home.join(".opencode-consus-gateway/opencode.json")).unwrap();
         assert!(!oc.contains("Consus Gateway"), "OpenCode's provider is gone: {oc}");
+        let ocd = fs::read_to_string(home.join(".opencode-desktop-consus-gateway/opencode.json")).unwrap();
+        assert!(!ocd.contains("Consus Gateway"), "OpenCode Desktop's provider is gone: {ocd}");
+        assert!(!opencode_desktop::has_config(&home));
         let droid = fs::read_to_string(home.join(".factory-consus-gateway/.factory/settings.json")).unwrap();
         assert!(!droid.contains("custom:consus-"), "Factory's models are gone: {droid}");
         assert!(!home.join(".factory-consus-gateway/.factory/consus-org-settings.json").exists());

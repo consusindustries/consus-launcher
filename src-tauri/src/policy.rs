@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(p.schema, 1);
         assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "bump policy.launcher with the version");
         let ids: Vec<&str> = p.tools.keys().map(String::as_str).collect();
-        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "codex-cli", "factory", "opencode", "pi", "vscode"]);
+        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "codex-cli", "factory", "opencode", "opencode-desktop", "pi", "vscode"]);
         for (id, t) in &p.tools {
             assert!(!t.name.is_empty(), "{id} has a name");
             if let Some(base) = &t.extends {
@@ -574,7 +574,7 @@ mod tests {
         let mut out = String::from(
             "| | Inference | Vendor telemetry and updates | Web search | Web fetch, off / on | Agent shell network, off / on | What still leaves the machine | Lock it for the user |\n|---|---|---|---|---|---|---|---|\n",
         );
-        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "factory", "vscode"] {
+        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "opencode-desktop", "factory", "vscode"] {
             let t = p.tool(id);
             let r = &t.readme;
             out.push_str(&format!(
@@ -759,6 +759,12 @@ mod tests {
         assert_eq!(p.opencode_static()["enabled_providers"], serde_json::json!(["consus"]));
         assert_eq!(p.opencode_static()["share"], "disabled");
         assert!(p.opencode_lock_path().ends_with("opencode.json"));
+        // OpenCode Desktop: OpenCode's file and web-access keys (one writer),
+        // and only the switches its 2.x engine reads.
+        assert_eq!(p.base("opencode-desktop").name, "OpenCode");
+        assert_eq!(names("opencode-desktop"), ["OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH"]);
+        let desktop_lock = p.tool("opencode-desktop").lock.as_ref().unwrap().paths.as_ref().unwrap();
+        assert_eq!(desktop_lock, p.tool("opencode").lock.as_ref().unwrap().paths.as_ref().unwrap(), "the same managed file");
         assert_eq!(leaf_paths(&serde_json::json!({ "a": { "b": 1, "c": {} }, "d": [] })), ["a.b", "a.c", "d"]);
     }
 
