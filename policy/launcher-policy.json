@@ -331,11 +331,12 @@
       "file": "providers.json in the launcher's own Cline folder (CLINE_DIR), without the key, which Cline reads from OPENAI_API_KEY in its environment; plus that environment. Cline offers no lock.",
       "env": {
         "CLINE_TELEMETRY_DISABLED": "1",
-        "CLINE_NO_AUTO_UPDATE": "1"
+        "CLINE_NO_AUTO_UPDATE": "1",
+        "E2E_TEST": "true"
       },
       "lock": null,
       "readme": {
-        "telemetry": "Off: telemetry, auto-update. Still on: Cline fetches its feature flags from data.cline.bot (no setting turns that off without putting Cline in test mode)",
+        "telemetry": "Off: telemetry, auto-update, feature flags from data.cline.bot (through `E2E_TEST=true`, an undocumented switch that in Cline 3.0.76 affects only the feature-flag fetch; re-checked each Cline release)",
         "web_search": "Not set by the launcher",
         "web_fetch": "Not restricted",
         "shell": "Not restricted: Cline has no sandbox",
