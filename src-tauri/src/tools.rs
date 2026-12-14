@@ -23,7 +23,7 @@ pub(crate) mod vscode;
 mod win;
 use connectors::{launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
 use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB};
-use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, pi, settings};
+use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, opencode, pi, settings};
 
 /// Claude Desktop runs the launcher binary under this name to fetch the key.
 pub const HELPER_NAME: &str = "claude-key-helper";
@@ -35,6 +35,8 @@ pub const PI_HELPER_NAME: &str = "pi-key-helper";
 pub const CODEX_HELPER_NAME: &str = "codex-key-helper";
 /// Factory's apiKeyHelper runs it under this name, also for the bare key.
 pub const FACTORY_HELPER_NAME: &str = "factory-key-helper";
+/// OpenCode's Terminal script runs it under this name, for the bare key.
+pub const OPENCODE_HELPER_NAME: &str = "opencode-key-helper";
 /// Cline's Terminal script runs it under this name, for the bare key.
 pub const CLINE_HELPER_NAME: &str = "cline-key-helper";
 const TERMINAL_APP: &str = "/System/Applications/Utilities/Terminal.app";
@@ -50,7 +52,7 @@ fn helper_path(dir: &Path, helper: &str) -> PathBuf {
 }
 
 /// Every key helper, by the name its tool runs it under.
-pub const HELPERS: [&str; 6] = [HELPER_NAME, CODE_HELPER_NAME, CODEX_HELPER_NAME, PI_HELPER_NAME, FACTORY_HELPER_NAME, CLINE_HELPER_NAME];
+pub const HELPERS: [&str; 7] = [HELPER_NAME, CODE_HELPER_NAME, CODEX_HELPER_NAME, PI_HELPER_NAME, FACTORY_HELPER_NAME, OPENCODE_HELPER_NAME, CLINE_HELPER_NAME];
 
 /// Puts all the key helpers in `dir`, whatever the lock state and whichever
 /// tools the org allows. A machine-wide lock (MDM) names one of these paths,
@@ -93,6 +95,8 @@ fn transient(exe: &Path) -> bool {
 const PI_ICON: &str = include_str!("../assets/pi.svg");
 /// Factory's mark from factory.ai's favicon, on a rounded tile like Pi's.
 const FACTORY_ICON: &str = include_str!("../assets/factory.svg");
+/// OpenCode's mark from its source (packages/identity/mark.svg), rounded.
+pub(crate) const OPENCODE_ICON: &str = include_str!("../assets/opencode.svg");
 /// Cline's app icon from its source (assets/branding/cline-app-icon.svg).
 pub(crate) const CLINE_ICON: &str = include_str!("../assets/cline.svg");
 
@@ -107,12 +111,13 @@ pub enum Tool {
     Code,
     Codex,
     Pi,
+    OpenCode,
     Cline,
     Factory,
     VsCode,
 }
 
-const TOOLS: [Tool; 8] = [Tool::Desktop, Tool::ChatGpt, Tool::Code, Tool::Codex, Tool::Pi, Tool::Cline, Tool::Factory, Tool::VsCode];
+const TOOLS: [Tool; 9] = [Tool::Desktop, Tool::ChatGpt, Tool::Code, Tool::Codex, Tool::Pi, Tool::OpenCode, Tool::Cline, Tool::Factory, Tool::VsCode];
 
 fn key(t: Tool) -> &'static str {
     match t {
@@ -121,6 +126,7 @@ fn key(t: Tool) -> &'static str {
         Tool::Code => "code",
         Tool::Codex => "codex",
         Tool::Pi => "pi",
+        Tool::OpenCode => "opencode",
         Tool::Cline => "cline",
         Tool::Factory => "factory",
         Tool::VsCode => "vscode",
@@ -134,6 +140,7 @@ fn name(t: Tool) -> &'static str {
         Tool::Code => "Claude Code",
         Tool::Codex => "Codex",
         Tool::Pi => "Pi",
+        Tool::OpenCode => "OpenCode",
         Tool::Cline => "Cline",
         Tool::Factory => "Factory",
         Tool::VsCode => "VS Code",
@@ -176,7 +183,7 @@ fn app_spec(t: Tool) -> Option<AppSpec> {
             bundle: "com.openai.codex",
             process: "ChatGPT",
         }),
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::Cline | Tool::Factory | Tool::VsCode => None,
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => None,
     }
 }
 
@@ -234,7 +241,8 @@ fn cli(app: &AppHandle, program: &'static str) -> Option<PathBuf> {
         }
     }
     let home = app.path().home_dir().ok()?;
-    let fixed = [home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
+    let mut fixed = vec![home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
+    fixed.extend(own_bin_dir(program).map(|d| home.join(d)));
     let found = fixed.into_iter().map(|d| d.join(program)).find(|p| p.exists());
     if found.is_none() && matches!(cached, Some((None, at)) if at.elapsed() < SHELL_RECHECK) {
         return None;
@@ -242,6 +250,14 @@ fn cli(app: &AppHandle, program: &'static str) -> Option<PathBuf> {
     let found = found.or_else(|| shell_lookup(program));
     CLIS.lock().unwrap().insert(program, (found.clone(), Instant::now()));
     found
+}
+
+/// A folder under home where a tool's own install script puts it, when
+/// that is not ~/.local/bin: OpenCode's (opencode.ai/install, V1 and V2:
+/// INSTALL_DIR=$HOME/.opencode/bin), which a `--no-modify-path` install
+/// leaves off the login shell's PATH.
+pub(crate) fn own_bin_dir(program: &str) -> Option<&'static str> {
+    (program == "opencode").then_some(".opencode/bin")
 }
 
 /// A command's stdout if it succeeds within `limit`. No stdin, so nothing
@@ -546,6 +562,12 @@ fn factory_policy() -> bool {
     Path::new(crate::policy::policy().factory_lock_path()).exists()
 }
 
+/// Whether OpenCode's machine-wide managed config exists, which users (and
+/// so the launcher) cannot override.
+fn opencode_policy() -> bool {
+    Path::new(crate::policy::policy().opencode_lock_path()).exists()
+}
+
 /// Whether the organization already sets this tool up through a machine-wide
 /// policy. Then the launcher writes nothing for it and just opens it: the
 /// admin's policy is the authority, and the tile says so.
@@ -554,6 +576,7 @@ fn org_policy(t: Tool) -> bool {
         Tool::Code => claude_code_policy(),
         Tool::Desktop => claude_desktop_policy(),
         Tool::Factory => factory_policy(),
+        Tool::OpenCode => opencode_policy(),
         Tool::VsCode => vscode_policy(),
         Tool::ChatGpt | Tool::Codex | Tool::Pi | Tool::Cline => false,
     }
@@ -585,6 +608,7 @@ fn no_models(t: Tool, models: &Value, target: &Target) -> Option<String> {
         Tool::Code => claude_code::no_models(models, target),
         Tool::ChatGpt | Tool::Codex => chatgpt::no_models(models, target),
         Tool::Pi => pi::no_models(models, target),
+        Tool::OpenCode => opencode::no_models(models, target),
         Tool::Cline => cline::no_models(models, target),
         Tool::Factory => factory::no_models(models, target),
         Tool::VsCode => crate::vscode::no_models(models, target),
@@ -617,7 +641,7 @@ pub async fn detect_tools(app: AppHandle, models: Option<Value>) -> HashMap<Stri
                 ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: None }
             } else {
                 let installed = terminal_cli(&app, t).is_some();
-                // Pi, Cline and Factory have logos of their own and the ChatGPT app
+                // Pi, OpenCode, Cline and Factory have logos of their own and the ChatGPT app
                 // carries Codex's; Claude Code, or Codex without that app,
                 // opens in Terminal, so it wears Terminal's icon.
                 let codex_png = app_spec(Tool::ChatGpt)
@@ -627,6 +651,7 @@ pub async fn detect_tools(app: AppHandle, models: Option<Value>) -> HashMap<Stri
                 let icon = match (t, codex_png) {
                     (Tool::Pi, _) => Some(svg_icon(PI_ICON)),
                     (Tool::Factory, _) => Some(svg_icon(FACTORY_ICON)),
+                    (Tool::OpenCode, _) => Some(svg_icon(OPENCODE_ICON)),
                     (Tool::Cline, _) => Some(svg_icon(CLINE_ICON)),
                     (Tool::Codex, Some(png)) => cached_icon(t, &png).or_else(|| image_icon(&app, t, &png)),
                     _ => app_icon(&app, t, Path::new(TERMINAL_APP)),
@@ -898,7 +923,7 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
             chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
             env = Some(("CONSUS_API_KEY", k));
         }
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
     }
 
     // The app's own output is not the launcher's to read or keep.
@@ -989,6 +1014,7 @@ fn terminal_process(t: Tool) -> Option<&'static str> {
         Tool::Code => Some("claude"),
         Tool::Codex => Some("codex"),
         Tool::Pi => Some("pi"),
+        Tool::OpenCode => Some("opencode"),
         Tool::Cline => Some("cline"),
         Tool::Factory => Some("droid"),
         Tool::Desktop | Tool::ChatGpt | Tool::VsCode => None,
@@ -1094,6 +1120,7 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
         Tool::Code => claude_code::remove_settings(home),
         Tool::Codex => codex::remove_config(home),
         Tool::Pi => pi::remove_config(home),
+        Tool::OpenCode => opencode::remove_config(home),
         Tool::Cline => {
             stop_cline_hub(home);
             cline::remove_config(home)
@@ -1231,7 +1258,7 @@ fn holds_launcher_config(home: &Path, t: Tool) -> bool {
     match t {
         Tool::Desktop => config::has_claude_desktop(home),
         Tool::ChatGpt => chatgpt::has_config(home),
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::Cline | Tool::Factory | Tool::VsCode => false,
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => false,
     }
 }
 
@@ -1394,6 +1421,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opencode_is_also_looked_for_where_its_install_script_puts_it() {
+        assert_eq!(own_bin_dir("opencode"), Some(".opencode/bin"));
+        for other in ["claude", "codex", "pi", "droid"] {
+            assert_eq!(own_bin_dir(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn the_successor_is_a_new_process_not_one_already_seen() {
         // Before the launch: nothing. Started 100, which exited; 140 carried on.
         assert_eq!(successor(&[100], &[140]), Some(140));
@@ -1444,7 +1479,7 @@ mod tests {
             assert!(no_models(tool, &none, &t).is_some_and(|m| m.contains("ITAR")), "{}", key(tool));
         }
         assert_eq!(no_models(Tool::Pi, &none, &t).as_deref(), Some("No ITAR models for Pi are available to this key."));
-        assert!(turned_off(&allowing(None)) == [Tool::Cline, Tool::Factory, Tool::VsCode], "greyed tools keep their settings; Cline, Factory and VS Code are opt-in");
+        assert!(turned_off(&allowing(None)) == [Tool::OpenCode, Tool::Cline, Tool::Factory, Tool::VsCode], "greyed tools keep their settings; OpenCode, Cline, Factory and VS Code are opt-in");
         let claude = json!([{ "id": "consus/claude-opus-5:itar" }]);
         assert_eq!(no_models(Tool::Desktop, &claude, &t), None);
         assert!(no_models(Tool::ChatGpt, &claude, &t).is_some(), "a Claude model is no use to ChatGPT");
@@ -1459,10 +1494,10 @@ mod tests {
 
     #[test]
     fn only_the_tools_left_out_are_turned_off() {
-        assert!(turned_off(&allowing(None)) == [Tool::Cline, Tool::Factory, Tool::VsCode], "with no list, every tool but the opt-in ones");
+        assert!(turned_off(&allowing(None)) == [Tool::OpenCode, Tool::Cline, Tool::Factory, Tool::VsCode], "with no list, every tool but the opt-in ones");
         assert!(turned_off(&allowing(Some(TOOLS.map(key).to_vec()))).is_empty());
         let off: Vec<&str> = turned_off(&allowing(Some(vec!["code", "codex"]))).into_iter().map(key).collect();
-        assert_eq!(off, ["desktop", "chatgpt", "pi", "cline", "factory", "vscode"]);
+        assert_eq!(off, ["desktop", "chatgpt", "pi", "opencode", "cline", "factory", "vscode"]);
     }
 
     #[test]
@@ -1485,6 +1520,7 @@ mod tests {
         claude_code::write_settings(&home, &helper, &models, &t).unwrap();
         codex::write_config(&home, &models, None, &t).unwrap();
         pi::write_config(&home, &helper, &models, &t).unwrap();
+        assert!(opencode::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
         cline::write_config(&home, &models, &t).unwrap();
         factory::write_config(&home, &helper, &models, &t).unwrap();
         crate::vscode::write_config(&home, &models, &t).unwrap();
@@ -1504,6 +1540,8 @@ mod tests {
         assert!(!home.join(".codex/config.toml").exists(), "ChatGPT's config held only the launcher's keys");
         assert!(!catalog.exists());
         assert!(!pi_models().contains("consus"));
+        let oc = fs::read_to_string(home.join(".opencode-consus-gateway/opencode.json")).unwrap();
+        assert!(!oc.contains("Consus Gateway"), "OpenCode's provider is gone: {oc}");
         let cl = fs::read_to_string(home.join(".cline-consus-gateway/data/settings/providers.json")).unwrap();
         assert!(!cl.contains("openai-compatible"), "Cline's provider is gone: {cl}");
         let droid = fs::read_to_string(home.join(".factory-consus-gateway/.factory/settings.json")).unwrap();

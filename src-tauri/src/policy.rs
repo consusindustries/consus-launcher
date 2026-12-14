@@ -260,10 +260,38 @@ impl Policy {
         (disabled, v.get("tools").and_then(Value::as_object).cloned().unwrap_or_default())
     }
 
-    /// The environment of a terminal tool that has one (Pi, Cline),
+    /// OpenCode's static top-level keys (the launcher adds the provider and
+    /// the models).
+    pub fn opencode_static(&self) -> Map<String, Value> {
+        self.tool("opencode").settings.clone()
+    }
+
+    /// OpenCode's `permission` keys for the org's web-access setting: web
+    /// search denied either way, web fetch denied unless the org turns web
+    /// access on.
+    pub fn opencode_permission(&self, web_access: bool) -> Map<String, Value> {
+        self.web("opencode", web_access).get("permission").and_then(Value::as_object).cloned().expect("the OpenCode variant sets permission")
+    }
+
+    /// Every `permission` key either OpenCode variant sets: the ones the
+    /// launcher owns in opencode.json.
+    pub fn opencode_owned_permissions(&self) -> Vec<String> {
+        let mut keys: Vec<String> = [false, true].into_iter().flat_map(|on| self.opencode_permission(on).into_iter().map(|(k, _)| k)).collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// The environment of a terminal tool that has one (Pi, OpenCode, Cline),
     /// sorted by name (the order has no meaning).
     pub fn env_of(&self, id: &str) -> Vec<(String, String)> {
         self.tool(id).env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// OpenCode's machine-wide managed config, the lock, for this platform.
+    pub fn opencode_lock_path(&self) -> &str {
+        let paths = self.tool("opencode").lock.as_ref().and_then(|l| l.paths.as_ref()).expect("opencode has lock paths");
+        paths.get(if cfg!(windows) { "win" } else { "mac" }).expect("opencode has a lock path per platform")
     }
 
     /// Factory's static user-level keys.
@@ -454,7 +482,7 @@ mod tests {
         assert_eq!(p.schema, 1);
         assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "bump policy.launcher with the version");
         let ids: Vec<&str> = p.tools.keys().map(String::as_str).collect();
-        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "pi", "vscode"]);
+        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "opencode", "pi", "vscode"]);
         for (id, t) in &p.tools {
             assert!(!t.name.is_empty(), "{id} has a name");
             if let Some(base) = &t.extends {
@@ -565,7 +593,7 @@ mod tests {
         let mut out = String::from(
             "| | Inference | Vendor telemetry and updates | Web search | Web fetch, off / on | Agent shell network, off / on | What still leaves the machine | Lock it for the user |\n|---|---|---|---|---|---|---|---|\n",
         );
-        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "cline", "factory", "vscode"] {
+        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "cline", "factory", "vscode"] {
             let t = p.tool(id);
             let r = &t.readme;
             out.push_str(&format!(
@@ -740,6 +768,16 @@ mod tests {
         assert!(!p.codex_network_access(false) && p.codex_network_access(true));
         assert_eq!(p.pi_env(), [("PI_SKIP_VERSION_CHECK".to_string(), "1".to_string()), ("PI_TELEMETRY".to_string(), "0".to_string())], "sorted by name");
         let names = |id: &str| p.env_of(id).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(Value::Object(p.opencode_permission(false)), serde_json::json!({ "webfetch": "deny", "websearch": "deny" }));
+        assert_eq!(Value::Object(p.opencode_permission(true)), serde_json::json!({ "websearch": "deny" }), "web search stays denied either way");
+        assert_eq!(p.opencode_owned_permissions(), ["webfetch", "websearch"]);
+        assert_eq!(
+            names("opencode"),
+            ["OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_LSP_DOWNLOAD", "OPENCODE_DISABLE_MODELS_FETCH"]
+        );
+        assert_eq!(p.opencode_static()["enabled_providers"], serde_json::json!(["consus"]));
+        assert_eq!(p.opencode_static()["share"], "disabled");
+        assert!(p.opencode_lock_path().ends_with("opencode.json"));
         assert_eq!(names("cline"), ["CLINE_NO_AUTO_UPDATE", "CLINE_SANDBOX", "CLINE_SESSION_BACKEND_MODE", "CLINE_TELEMETRY_DISABLED", "DO_NOT_TRACK", "E2E_TEST"]);
         assert_eq!(p.cline_static()["telemetryOptOut"], true);
         let search_off = serde_json::json!({ "web_search": { "enabled": false } });
