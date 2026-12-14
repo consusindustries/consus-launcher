@@ -1248,7 +1248,9 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             };
             remove_config(&home, &catalog, t).and(closed)
         })
-        .chain([sign_out_connectors(&app, &home)])
+        // Lazily, after every tool's removal: each reads its owned
+        // connector names from the record this may delete.
+        .chain(std::iter::once_with(|| sign_out_connectors(&app, &home)))
         .fold(Ok(()), Result::and)
 }
 
