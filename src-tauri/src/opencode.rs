@@ -121,9 +121,11 @@
 // AppleScript and sh quoting. The managed config outranks both either way.
 //
 // Connectors: the org's own MCP servers (custom::Remote) go under the
-// top-level `mcp` key of this same file, one entry per server, merged in
-// write_config's single pass (custom::merge_owned: only names the launcher
-// wrote, recorded under "opencode" in connectors.json). The entry is 1.x's
+// top-level `mcp` key of this same file, one entry per server, by
+// write_connectors at the end of write_config (custom::launch_step: a failure
+// never stops the launch) and at removal (custom::remove_step), merged with
+// custom::merge_owned: only names the launcher wrote, recorded under
+// "opencode" in connectors.json. The entry is 1.x's
 // shape, `{type: "remote", url, enabled: true}` (1.19.6
 // packages/core/src/v1/config/mcp.ts:45-60), which 2.5.1 also reads: any
 // `mcp.<name>` with `type` "remote" is a legacy server, even one named
@@ -355,42 +357,48 @@ fn mcp_entry(r: &Remote) -> Value {
     e
 }
 
-/// Makes `mcp` hold `remotes` and none of the other names in `owned`,
-/// leaving the person's own servers; drops `mcp` when nothing is left.
-/// Returns the names the launcher owns now.
-fn set_mcp(doc: &mut Map<String, Value>, owned: &[String], remotes: &[Remote]) -> Result<Vec<String>, String> {
-    let mut servers = match doc.remove("mcp") {
-        None => Map::new(),
-        Some(Value::Object(o)) => o,
-        Some(other) => {
-            doc.insert("mcp".into(), other);
-            return Err("'mcp' is not an object".into());
+/// The org's own connectors in OpenCode, the same step in every tool
+/// (decision:launcher-connector-writers-uniform): makes `mcp` in the
+/// launcher's opencode.json hold exactly `remotes` among the names the
+/// launcher owns, leaves the person's own servers, and records those names
+/// under "opencode". An empty list removes them (sign out, tool off). The
+/// file is written first and the names recorded after, under the record's
+/// lock; a server that goes also loses its 1.x tokens (forget_tokens) before
+/// its name is forgotten, so a failure is retried at the next run. A file
+/// that does not parse, or whose `mcp` is not an object, is left as it is,
+/// and so are the recorded names. Nothing is created when there is nothing
+/// to write or remove; `mcp` goes when nothing is left in it.
+fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
+    custom::update(record, |r| {
+        let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
+        if remotes.is_empty() && owned.is_empty() {
+            return Ok(());
         }
-    };
-    let now = custom::merge_owned(&mut servers, owned, remotes.iter().map(|r| (r.name.clone(), mcp_entry(r))).collect());
-    if !servers.is_empty() {
-        doc.insert("mcp".into(), Value::Object(servers));
-    }
-    Ok(now)
-}
-
-/// The names the launcher wrote into OpenCode, from the record at `record`.
-fn owned(record: Option<&Path>) -> Vec<String> {
-    record.map(|p| custom::Record::load(p).tools.remove(TOOL_ID).unwrap_or_default()).unwrap_or_default()
-}
-
-/// Records `names` as the launcher's in OpenCode; none drops the entry.
-fn record_owned(record: Option<&Path>, names: Vec<String>) -> Result<(), String> {
-    let Some(p) = record else {
-        return Ok(());
-    };
-    custom::update(p, |r| {
-        if names.is_empty() {
+        let path = config_path(home);
+        let mut doc = read_object(&path)?;
+        let mut servers = match doc.remove("mcp") {
+            None => Map::new(),
+            Some(Value::Object(o)) => o,
+            Some(_) => return Err(format!("{}: 'mcp' is not an object", path.display())),
+        };
+        let before = servers.clone();
+        let now = custom::merge_owned(&mut servers, &owned, remotes.iter().map(|r| (r.name.clone(), mcp_entry(r))).collect());
+        if servers != before {
+            if !servers.is_empty() {
+                doc.insert("mcp".into(), Value::Object(servers));
+            }
+            fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
+            write_object(&path, doc)?;
+        }
+        let gone: Vec<String> = owned.into_iter().filter(|n| !now.contains(n)).collect();
+        forget_tokens(home, &gone)?;
+        if now.is_empty() {
             r.tools.remove(TOOL_ID);
         } else {
-            r.tools.insert(TOOL_ID.into(), names);
+            r.tools.insert(TOOL_ID.into(), now);
         }
-    })
+        Ok(())
+    })?
 }
 
 /// 1.x's MCP token file in the launcher's profile (see the header).
@@ -444,12 +452,6 @@ fn write_private(path: &Path, doc: Map<String, Value>) -> Result<(), String> {
 /// keys into opencode.json, unless the organization's managed config
 /// (`lock`) exists: then no opencode.json is written and this returns false.
 pub fn write_config(home: &Path, lock: &Path, models_json: &Value, t: &Target) -> Result<bool, String> {
-    write_config_with(home, lock, models_json, t, custom::record_path())
-}
-
-/// write_config, with the connectors record at `record` (none in tests that
-/// do not need one).
-fn write_config_with(home: &Path, lock: &Path, models_json: &Value, t: &Target, record: Option<&Path>) -> Result<bool, String> {
     write_service(home)?;
     if lock.exists() {
         return Ok(false);
@@ -492,25 +494,11 @@ fn write_config_with(home: &Path, lock: &Path, models_json: &Value, t: &Target, 
     if consus_model(doc.get("small_model"), &ids).is_none() {
         doc.insert("small_model".into(), json!(format!("{PROVIDER}/{}", background(&list))));
     }
-    // Without a record (no config folder) nothing is written that could
-    // not be removed later.
-    let mut gone = Vec::new();
-    let mut now = None;
-    if record.is_some() {
-        let before = owned(record);
-        let names = set_mcp(&mut doc, &before, &Remote::all(&t.custom)).map_err(|e| format!("{}: {e}", path.display()))?;
-        gone = before.into_iter().filter(|n| !names.contains(n)).collect();
-        now = Some(names);
-    }
     write_object(&path, doc)?;
-    // A server the org dropped loses its 1.x tokens with it, before the
-    // record forgets the name, so a failure is retried at the next launch.
-    // Names are recorded only once the file holds them.
-    forget_tokens(home, &gone)?;
-    if let Some(names) = now {
-        record_owned(record, names)?;
-    }
     seed_npm(&profile_dir(home))?;
+    // The org's servers, in the same file (decision:launcher-connector-
+    // writers-uniform): a failure never stops the launch; the tile says so.
+    custom::launch_step(TOOL_ID, |record| write_connectors(home, &Remote::all(&t.custom), record));
     Ok(true)
 }
 
@@ -536,28 +524,17 @@ fn seed_npm(dir: &Path) -> Result<(), String> {
 /// 1.x tokens, and its key in service.json; leaves everything else,
 /// including the profile directory and the user's other keys and servers.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    remove_config_with(home, custom::record_path())
+    let servers = custom::remove_step(|record| write_connectors(home, &[], record));
+    servers.and(remove_service(home)).and(remove_opencode_json(home))
 }
 
-fn remove_config_with(home: &Path, record: Option<&Path>) -> Result<(), String> {
-    remove_service(home)?;
-    let names = owned(record);
-    remove_opencode_json(home, &names)?;
-    forget_tokens(home, &names)?;
-    record_owned(record, Vec::new())
-}
-
-fn remove_opencode_json(home: &Path, servers: &[String]) -> Result<(), String> {
+fn remove_opencode_json(home: &Path) -> Result<(), String> {
     let path = config_path(home);
     if !path.exists() {
         return Ok(());
     }
     let mut doc = read_object(&path)?;
     let mut changed = doc.get_mut("provider").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
-    if doc.get("mcp").and_then(Value::as_object).is_some_and(|m| servers.iter().any(|n| m.contains_key(n))) {
-        set_mcp(&mut doc, servers, &[])?;
-        changed = true;
-    }
     for k in ["model", "small_model"] {
         if doc.get(k).and_then(Value::as_str).is_some_and(|m| m.starts_with("consus/")) {
             doc.remove(k);
@@ -777,8 +754,16 @@ mod tests {
         Target { custom, ..Target::default() }
     }
 
+    /// A launch: the config, then the connector step launch_step runs.
     fn connect(home: &Path, record: &Path, t: &Target) -> Result<bool, String> {
-        write_config_with(home, &no_lock(home), &serde_json::from_str(MODELS).unwrap(), t, Some(record))
+        let written = write(home, &serde_json::from_str(MODELS).unwrap(), t)?;
+        write_connectors(home, &Remote::all(&t.custom), record)?;
+        Ok(written)
+    }
+
+    /// A removal: the connector step remove_step runs, then the rest.
+    fn sign_out(home: &Path, record: &Path) -> Result<(), String> {
+        write_connectors(home, &[], record).and(remove_config(home))
     }
 
     fn recorded(record: &Path) -> Option<Vec<String>> {
@@ -845,7 +830,7 @@ mod tests {
         let auth = mcp_auth_path(&home);
         fs::create_dir_all(auth.parent().unwrap()).unwrap();
         fs::write(&auth, r#"{ "issues": { "tokens": { "accessToken": "a", "refreshToken": "r" } } }"#).unwrap();
-        remove_config_with(&home, Some(&record)).unwrap();
+        sign_out(&home, &record).unwrap();
         assert!(read(&config_path(&home)).get("mcp").is_none(), "only the launcher's server was there");
         assert!(!auth.exists(), "only its tokens were there");
         assert_eq!(recorded(&record), None);
@@ -856,7 +841,7 @@ mod tests {
         doc["mcp"]["mine"] = json!({ "type": "local", "command": ["x"] });
         fs::write(config_path(&home), doc.to_string()).unwrap();
         fs::write(&auth, r#"{ "issues": {}, "mine": { "tokens": { "accessToken": "m" } } }"#).unwrap();
-        remove_config_with(&home, Some(&record)).unwrap();
+        sign_out(&home, &record).unwrap();
         assert_eq!(read(&config_path(&home))["mcp"], json!({ "mine": { "type": "local", "command": ["x"] } }));
         assert_eq!(read(&auth), json!({ "mine": { "tokens": { "accessToken": "m" } } }));
         let _ = fs::remove_dir_all(&home);
@@ -873,16 +858,7 @@ mod tests {
         connect(&home, &record, &Target::default()).unwrap();
         assert!(read(&config_path(&home)).get("mcp").is_none());
         assert_eq!(fs::read_to_string(&auth).unwrap(), "{", "left as OpenCode would read it: empty");
-        remove_config_with(&home, Some(&record)).unwrap();
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn without_a_record_no_connector_is_written() {
-        let home = temp_home("mcp-norecord");
-        let t = org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))]);
-        assert!(write_config_with(&home, &no_lock(&home), &serde_json::from_str(MODELS).unwrap(), &t, None).unwrap());
-        assert!(read(&config_path(&home)).get("mcp").is_none(), "it could never be removed");
+        sign_out(&home, &record).unwrap();
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -893,21 +869,26 @@ mod tests {
         let lock = home.join("managed-opencode.json");
         fs::write(&lock, "{}").unwrap();
         let t = org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))]);
-        assert!(!write_config_with(&home, &lock, &serde_json::from_str(MODELS).unwrap(), &t, Some(&record)).unwrap());
+        assert!(!write_config(&home, &lock, &serde_json::from_str(MODELS).unwrap(), &t).unwrap(), "returns before the connector step");
         assert!(!config_path(&home).exists());
         assert!(!record.exists());
         let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn an_mcp_value_that_is_not_an_object_changes_nothing() {
+    fn an_mcp_value_that_is_not_an_object_is_left_and_the_launch_goes_on() {
         let home = temp_home("mcp-bad");
         let record = home.join("connectors.json");
         fs::create_dir_all(profile_dir(&home)).unwrap();
         fs::write(config_path(&home), r#"{ "mcp": [] }"#).unwrap();
         let t = org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))]);
-        assert!(connect(&home, &record, &t).unwrap_err().contains("'mcp' is not an object"));
-        assert_eq!(fs::read_to_string(config_path(&home)).unwrap(), r#"{ "mcp": [] }"#);
+        // The config is written; only the connector step fails (launch_step
+        // turns that into a notice on the tile).
+        assert!(write(&home, &serde_json::from_str(MODELS).unwrap(), &t).unwrap());
+        let before = fs::read_to_string(config_path(&home)).unwrap();
+        assert!(write_connectors(&home, &Remote::all(&t.custom), &record).unwrap_err().contains("'mcp' is not an object"));
+        assert_eq!(fs::read_to_string(config_path(&home)).unwrap(), before);
+        assert_eq!(read(&config_path(&home))["mcp"], json!([]));
         assert!(!record.exists());
         let _ = fs::remove_dir_all(&home);
     }
