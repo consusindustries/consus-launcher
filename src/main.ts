@@ -5,14 +5,15 @@ import { listen } from "@tauri-apps/api/event";
 
 const PORTAL_URL = "https://portal.consus.io";
 // Tools the launcher detects, configures, and launches.
-type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "factory" | "vscode";
-const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "factory", "vscode"];
+type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "factory" | "vscode";
+const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "factory", "vscode"];
 const DOWNLOAD: Record<Tool, string> = {
   desktop: "https://claude.ai/download",
   chatgpt: "https://openai.com/chatgpt/download/",
   code: "https://claude.com/claude-code",
   codex: "https://developers.openai.com/codex",
   pi: "https://pi.dev",
+  opencode: "https://opencode.ai",
   factory: "https://factory.ai",
   vscode: "https://code.visualstudio.com/download",
 };
@@ -22,6 +23,7 @@ const NOT_INSTALLED: Record<Tool, string> = {
   code: "Not installed · get it from claude.com/claude-code",
   codex: "Not installed · get it from developers.openai.com/codex",
   pi: "Not installed · get it from pi.dev",
+  opencode: "Not installed · get it from opencode.ai",
   factory: "Not installed · get it from factory.ai",
   vscode: "Not installed · get it from code.visualstudio.com",
 };
@@ -165,7 +167,7 @@ function renderSettings(s: SettingsView): void {
   const v = s.values;
   const rows: [Field, string, string][] = v
     ? [
-        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but Factory and VS Code"],
+        ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but OpenCode, Factory and VS Code"],
         ["level", "Compliance", v.level],
         ["web_access", "Web access", v.web_access ? "On" : "Off"],
         ["connectors", "Connectors", v.connectors.join(", ") || "None"],
