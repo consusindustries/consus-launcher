@@ -254,34 +254,23 @@ fn set_owned(r: &mut custom::Record, tool: &str, names: Vec<String>) {
 }
 
 /// Codex's callback id for a server: base64url (no padding) of the first 9
-/// bytes of SHA-256 of the server's URL as the `url` crate writes it, less
-/// any fragment (codex-rs/rmcp-client/src/oauth_callback.rs,
-/// callback_id_from_server_url). The URL is written out the way that crate
-/// would for the URLs the gateway accepts (https, or http to a loopback
-/// host; no query): scheme and host in lower case, a default port dropped,
-/// and "/" for an empty path.
+/// bytes of SHA-256 of the server's URL as the `url` crate writes it, with
+/// no fragment (codex-rs/rmcp-client/src/oauth_callback.rs,
+/// callback_id_from_server_url). tauri::Url is that crate's type.
 fn callback_id(url: &str) -> String {
-    let url = url.split('#').next().unwrap_or(url);
-    let normal = match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let scheme = scheme.to_ascii_lowercase();
-            let cut = rest.find(['/', '?']).unwrap_or(rest.len());
-            let (authority, path) = rest.split_at(cut);
-            let mut authority = authority.to_ascii_lowercase();
-            let default = if scheme == "https" { ":443" } else { ":80" };
-            if authority.ends_with(default) {
-                authority.truncate(authority.len() - default.len());
-            }
-            let path = if path.is_empty() || path.starts_with('?') { format!("/{path}") } else { path.to_string() };
-            format!("{scheme}://{authority}{path}")
+    let normal = match tauri::Url::parse(url) {
+        Ok(mut u) => {
+            u.set_fragment(None);
+            u.to_string()
         }
-        None => url.to_string(),
+        // Not reached for a URL the gateway's rules let through.
+        Err(_) => url.to_string(),
     };
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&Sha256::digest(normal.as_bytes())[..9])
 }
 
-/// One server as Codex reads it (codex-rs/config/src/mcp_types.rs, 0.177.4;
-/// the same keys since 0.160): `url` alone makes it a streamable HTTP
+/// One server as Codex reads it (codex-rs/config/src/mcp_types.rs, read at
+/// 0.160.0 and 0.177.4): `url` alone makes it a streamable HTTP
 /// server, which registers itself or needs no sign-in. With the org's
 /// pre-set client id, an `oauth` table: `client_id`, the `callback_port` it
 /// was registered with, and `callback_url`. Without `callback_url` Codex
@@ -371,6 +360,13 @@ pub fn has_config(home: &Path) -> bool {
         .ok()
         .and_then(|s| s.parse::<DocumentMut>().ok())
         .is_some_and(|d| launcher_wrote(&d))
+}
+
+/// Whether the launcher recorded servers of its own in the user's config,
+/// which sign out removes even where the person took its provider out
+/// (and ChatGPT, if open, must be closed first for that too).
+pub fn has_servers() -> bool {
+    custom::record_path().is_some_and(|p| custom::Record::load(p).tools.contains_key(TOOL_ID))
 }
 
 /// The launcher's mark: its provider, with the key taken from the
@@ -511,8 +507,7 @@ followUpQueueMode = "steer"
 
     #[test]
     fn the_callback_id_is_codexs() {
-        // The value worked out in the connectors write-up, and Codex's own
-        // test value (oauth_callback.rs).
+        // The value worked out in the connectors write-up for Slack.
         assert_eq!(callback_id("https://mcp.slack.com/mcp"), "lukW65nqn7xj");
         assert_eq!(callback_id("https://MCP.slack.com:443/mcp#x"), "lukW65nqn7xj", "as the url crate writes it");
         assert_eq!(callback_id("https://example.com"), callback_id("https://example.com/"));

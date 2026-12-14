@@ -1229,7 +1229,10 @@ pub async fn connector_notices(set_up: Vec<String>) -> Vec<Value> {
 #[tauri::command]
 pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
     let (home, catalog) = removal_paths(&app)?;
-    TOOLS
+    // Every tool first, then Claude Code's connectors: that last step may
+    // delete connectors.json, which holds the names each tool's removal
+    // needs (custom::Record.tools). Collected, so the order is the run's.
+    let tools: Vec<Result<(), String>> = TOOLS
         .into_iter()
         .map(|t| {
             // Claude Desktop and ChatGPT write their config back when they
@@ -1249,8 +1252,8 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             codex_logout(&app, &home, t);
             remove_config(&home, &catalog, t).and(closed)
         })
-        .chain([sign_out_connectors(&app, &home)])
-        .fold(Ok(()), Result::and)
+        .collect();
+    tools.into_iter().chain([sign_out_connectors(&app, &home)]).fold(Ok(()), Result::and)
 }
 
 /// Whether a desktop app holds settings the launcher wrote. An app the
@@ -1258,7 +1261,7 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
 fn holds_launcher_config(home: &Path, t: Tool) -> bool {
     match t {
         Tool::Desktop => config::has_claude_desktop(home),
-        Tool::ChatGpt => chatgpt::has_config(home),
+        Tool::ChatGpt => chatgpt::has_config(home) || chatgpt::has_servers(),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => false,
     }
 }
