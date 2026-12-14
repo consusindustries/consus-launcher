@@ -2,6 +2,13 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
+## v1.9.0 (2026-12-14)
+
+- OpenCode, the eighth tool, on macOS and Windows, off unless your organization turns it on (`opencode` in `Tools`, or in the Consus portal). One tile covers OpenCode 1.x and 2.x. The launcher opens it in its own folder, `~/.opencode-consus-gateway`, with its own database and state, set up with the Consus models your key can use; your own `~/.config/opencode` is never written. The key comes from the launcher's helper into `CONSUS_API_KEY` in the session only, never a file. Session sharing, the update check, the model catalog fetch and OpenCode's free models are off; web fetch follows `WebAccess` and web search is always off. OpenCode 2.x's shared background server is turned off for the launcher's folder, so each session gets a private one that ends with it. Under your organization's managed `opencode.json`, the launcher writes nothing.
+- Cline CLI, the ninth tool, on macOS and Windows, off unless your organization turns it on (`cline` in `Tools`). The launcher opens it in its own folder, `~/.cline-consus-gateway`; your own `~/.cline` is never touched. The key comes from the launcher's helper into `OPENAI_API_KEY` in the session only, and the launcher also sets `OPENAI_BASE_URL` to your Consus endpoint, so an OpenAI SDK call in a command Cline's agent runs reaches Consus, not OpenAI. Telemetry, auto-update and feature flags are off; web fetch follows `WebAccess` and web search is always off. Cline is started so that it leaves no background process holding the key, and the launcher stops one it finds in its own folder at each launch and at sign out.
+- For both: the commands their agent runs can read the key from their environment, and neither has a shell sandbox. That is why both are off unless your organization lists them; SECURITY.md has the details, and the README lists the connections each still makes.
+- Dependencies: six RustSec advisories fixed and two yanked crates replaced (patch releases only).
+
 ## v1.8.1 (2026-12-02)
 
 - Windows: ChatGPT lists the Consus models again with ChatGPT 26.1123 and later. That version runs its Codex engine from inside its install folder and no longer copies it to `%LOCALAPPDATA%\OpenAI\Codex\bin`, where the launcher looked for it. On a PC that never had an older ChatGPT, the launcher found no engine, could not build the model list, and ChatGPT showed OpenAI's own models, which the gateway refuses ("missing a compliance level"). The launcher now uses the engine in ChatGPT's install folder, and the old copy only for a ChatGPT before 26.1123. On a PC upgraded from an older ChatGPT, the list was built from the old copy, so it could miss newer models; it now comes from the current one.
