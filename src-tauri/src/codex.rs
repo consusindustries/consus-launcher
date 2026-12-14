@@ -30,8 +30,9 @@ pub const PROFILE_DIR: &str = ".codex-consus-gateway";
 /// servers go into this profile's config.toml (chatgpt::write_config_at),
 /// owned under this id. Codex keeps their OAuth access and refresh tokens
 /// in the keychain ("Codex MCP Credentials") or in this profile's
-/// .credentials.json; sign out asks Codex to delete them
-/// (tools/connectors.rs, codex_logout).
+/// .credentials.json; sign out asks Codex to delete them, or with no
+/// `codex` deletes that file (tools/connectors.rs, codex_logout). ChatGPT
+/// is the other case: its home is the person's own (chatgpt.rs).
 pub const TOOL_ID: &str = "codex-cli";
 
 // The GPT models the gateway serves over the Responses API that Codex speaks
@@ -160,6 +161,19 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
         }
     }
     Ok(())
+}
+
+/// Deletes the file where Codex keeps MCP OAuth access and refresh tokens
+/// when it does not use the keychain: this profile's `.credentials.json`.
+/// The profile is the launcher's, so at sign out the file goes whole when no
+/// `codex` can be asked to log out server by server. Never for ChatGPT,
+/// whose home is the person's own `~/.codex`.
+pub fn delete_mcp_credentials(home: &Path) -> Result<(), String> {
+    let path = profile_dir(home).join(".credentials.json");
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Removes the launcher's keys and its catalog, and leaves everything else,
@@ -297,6 +311,22 @@ mod tests {
         assert_eq!(doc["projects"]["/Users/x/proj"]["trust_level"].as_str(), Some("trusted"));
         assert!(doc.get("notify").is_some());
         assert!(!catalog_path(&home).exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_profiles_mcp_credentials_go_and_nothing_else() {
+        let home = temp_home("creds");
+        fs::create_dir_all(profile_dir(&home)).unwrap();
+        fs::write(profile_dir(&home).join(".credentials.json"), "{}").unwrap();
+        fs::write(profile_dir(&home).join("auth.json"), "{}").unwrap();
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(home.join(".codex/.credentials.json"), "{}").unwrap();
+        delete_mcp_credentials(&home).unwrap();
+        assert!(!profile_dir(&home).join(".credentials.json").exists());
+        assert!(profile_dir(&home).join("auth.json").exists());
+        assert!(home.join(".codex/.credentials.json").exists(), "the person's own Codex home is never touched");
+        delete_mcp_credentials(&home).unwrap();
         let _ = fs::remove_dir_all(&home);
     }
 

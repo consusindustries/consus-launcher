@@ -90,33 +90,50 @@ fn codex_command(_app: &AppHandle) -> Option<Command> {
 /// tokens it stored for each server the launcher wrote, while the server is
 /// still in config.toml (`codex mcp logout` finds the server there). Codex
 /// keeps them in the keychain, service "Codex MCP Credentials", or in
-/// `$CODEX_HOME/.credentials.json`: for Codex CLI the launcher's profile,
-/// for ChatGPT the person's own `~/.codex`, whose credentials file holds
-/// their own servers' tokens too and is never deleted. With no `codex` on
-/// the machine the tokens stay where Codex put them (README, Connectors).
-/// A server the org removes while signed in keeps its tokens the same way
-/// until Codex's own logout. Names come from the record, which holds only
-/// strict names (custom::Record::load).
+/// `$CODEX_HOME/.credentials.json`. The two tools are two cases:
+/// - Codex CLI: `CODEX_HOME` is the launcher's own profile. With no `codex`
+///   on the machine, the profile's `.credentials.json` is deleted instead
+///   (codex::delete_mcp_credentials); keychain items stay.
+/// - ChatGPT: the home is the person's own `~/.codex`, whose credentials
+///   file also holds their own servers' tokens. Only the logout runs; with
+///   no `codex`, the tokens stay, and the file is never deleted.
+///
+/// A server the org removes while signed in keeps its tokens until then.
+/// Names come from the record, which holds only strict names
+/// (custom::Record::load).
 pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
-    let (id, codex_home) = match t {
-        Tool::Codex => (codex::TOOL_ID, Some(codex::profile_dir(home))),
-        Tool::ChatGpt => (chatgpt::TOOL_ID, None),
-        _ => return,
-    };
+    match t {
+        Tool::Codex => {
+            let profile = codex::profile_dir(home);
+            if !logout_each(app, home, codex::TOOL_ID, Some(&profile)) {
+                let _ = codex::delete_mcp_credentials(home);
+            }
+        }
+        Tool::ChatGpt => {
+            logout_each(app, home, chatgpt::TOOL_ID, None);
+        }
+        _ => {}
+    }
+}
+
+/// Runs `codex mcp logout` for each name recorded under `id`, with
+/// `CODEX_HOME` set to `codex_home`, or unset for Codex's default
+/// `~/.codex`. False when there were names and no `codex` to run.
+fn logout_each(app: &AppHandle, home: &Path, id: &str, codex_home: Option<&Path>) -> bool {
     let Some(record) = custom::record_path() else {
-        return;
+        return true;
     };
     let names = custom::Record::load(record).tools.get(id).cloned().unwrap_or_default();
     for name in names {
         let Some(mut c) = codex_command(app) else {
-            return;
+            return false;
         };
         for (k, _) in std::env::vars_os() {
             if super::terminal::CODEX_SCRUB.matches(&k.to_string_lossy().to_uppercase()) {
                 c.env_remove(k);
             }
         }
-        match &codex_home {
+        match codex_home {
             Some(h) => c.env("CODEX_HOME", h),
             None => c.env_remove("CODEX_HOME"),
         };
@@ -127,6 +144,7 @@ pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
         c.args(["mcp", "logout", &name]);
         let _ = output_within(&mut c, Duration::from_secs(15));
     }
+    true
 }
 
 const CONNECTORS_NOT_SET: &str =
