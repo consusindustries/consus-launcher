@@ -396,9 +396,18 @@ pub fn update<T>(path: &Path, f: impl FnOnce(&mut Record) -> T) -> Result<T, Str
 /// the record goes when Claude Code holds none of them. When it may (Claude
 /// Code missing, its state file busy), the names stay so the next run still
 /// removes them, and what the person was told goes with the sign out.
+///
+/// The record also stays while another tool still lists names (`tools`):
+/// each tool's removal clears its own entry once its file no longer holds
+/// them, so one that failed still removes them at the next run.
 pub fn sign_out(path: &Path, removed: bool) -> Result<(), String> {
-    if !removed {
-        return update(path, |r| r.seen.clear());
+    if !removed || Record::load(path).tools.values().any(|n| !n.is_empty()) {
+        return update(path, |r| {
+            r.seen.clear();
+            if removed {
+                r.claude_code.clear();
+            }
+        });
     }
     let _held = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     match fs::remove_file(path) {
@@ -631,6 +640,26 @@ mod remote_tests {
         // Signing out: nothing wanted, every owned name goes.
         assert!(merge_owned(&mut obj, &now, vec![]).is_empty());
         assert_eq!(obj.keys().collect::<Vec<_>>(), ["mine"]);
+    }
+
+    #[test]
+    fn sign_out_keeps_names_another_tool_still_holds() {
+        let dir = std::env::temp_dir().join(format!("consus-record-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(RECORD_FILE);
+        let mut r = Record::default();
+        r.claude_code.insert("issues".into(), String::new());
+        r.seen.insert("issues".into(), "h".into());
+        r.tools.insert("opencode".into(), vec!["issues".into()]);
+        r.save(&path).unwrap();
+        sign_out(&path, true).unwrap();
+        let kept = Record::load(&path);
+        assert_eq!(kept.tools["opencode"], ["issues"], "a tool whose removal failed keeps its names");
+        assert!(kept.claude_code.is_empty() && kept.seen.is_empty());
+        update(&path, |r| r.tools.clear()).unwrap();
+        sign_out(&path, true).unwrap();
+        assert!(!path.exists(), "with every tool clear, the record goes");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

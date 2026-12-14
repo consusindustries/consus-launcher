@@ -294,6 +294,8 @@ fn wanted(remotes: &[Remote]) -> Vec<(String, Value)> {
 /// lock; a file that does not parse (VS Code allows comments there) is left
 /// as it is, and so are the recorded names, so a later run still knows them.
 /// Nothing is created when there is nothing to write or remove.
+/// With no servers (sign out, VS Code turned off) a success clears the
+/// "vscode" entry, as the record's sign out expects; a failure keeps it.
 fn write_servers(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
     let wanted = wanted(remotes);
     custom::update(record, |r| {
