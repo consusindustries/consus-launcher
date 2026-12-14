@@ -1229,10 +1229,7 @@ pub async fn connector_notices(set_up: Vec<String>) -> Vec<Value> {
 #[tauri::command]
 pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
     let (home, catalog) = removal_paths(&app)?;
-    // Every tool first, then Claude Code's connectors: that last step may
-    // delete connectors.json, which holds the names each tool's removal
-    // needs (custom::Record.tools). Collected, so the order is the run's.
-    let tools: Vec<Result<(), String>> = TOOLS
+    TOOLS
         .into_iter()
         .map(|t| {
             // Claude Desktop and ChatGPT write their config back when they
@@ -1252,8 +1249,10 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             codex_logout(&app, &home, t);
             remove_config(&home, &catalog, t).and(closed)
         })
-        .collect();
-    tools.into_iter().chain([sign_out_connectors(&app, &home)]).fold(Ok(()), Result::and)
+        // Last, after every tool's removal has read the owned names it needs
+        // from the record: `once_with`, since an array would run it first.
+        .chain(std::iter::once_with(|| sign_out_connectors(&app, &home)))
+        .fold(Ok(()), Result::and)
 }
 
 /// Whether a desktop app holds settings the launcher wrote. An app the
