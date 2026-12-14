@@ -29,8 +29,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::claude_code::read_object;
-use crate::custom::{self, Record, Remote};
-use crate::models::{self, CustomServer, Target};
+use crate::custom::{self, Remote};
+use crate::models::{self, Target};
 use crate::pi::{by_maker, write_object};
 use crate::policy::policy;
 
@@ -247,7 +247,9 @@ pub fn write_config(home: &Path, helper: &Path, models_json: &Value, t: &Target)
     merge(&mut org, &p.factory_variant(t.web_access));
     merge(&mut org, &defaults);
     write_object(&org_path(home), org)?;
-    write_object(&spath, doc)
+    write_object(&spath, doc)?;
+    custom::launch_step(TOOL_ID, |record| write_connectors(home, &Remote::all(&t.custom), record));
+    Ok(())
 }
 
 /// Removes the launcher's models, the defaults that point at them, the
@@ -255,8 +257,8 @@ pub fn write_config(home: &Path, helper: &Path, models_json: &Value, t: &Target)
 /// and so does the profile with its sessions. Without a profile, nothing to
 /// do.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    let connectors = custom::record_path().map_or(Ok(()), |r| remove_connectors(home, r));
-    remove_models(home).and(connectors)
+    let servers = custom::remove_step(|record| write_connectors(home, &[], record));
+    servers.and(remove_models(home))
 }
 
 fn remove_models(home: &Path) -> Result<(), String> {
@@ -298,70 +300,45 @@ fn mcp_entry(r: &Remote) -> Value {
     e
 }
 
-/// Makes the launcher's servers in mcp.json `remotes`, given the names it
-/// owned there before, and returns the names it owns now. The file is read
-/// before anything is written, so a bad one changes nothing; it is not
-/// created to hold nothing.
-fn sync_mcp(home: &Path, owned: &[String], remotes: &[Remote]) -> Result<Vec<String>, String> {
-    let path = mcp_path(home);
-    let mut doc = read_object(&path)?;
-    let mut servers = match doc.remove("mcpServers") {
-        None => Map::new(),
-        Some(Value::Object(m)) => m,
-        Some(_) => return Err(format!("{}: 'mcpServers' is not an object", path.display())),
-    };
-    let before = servers.clone();
-    let wanted = remotes.iter().map(|r| (r.name.clone(), mcp_entry(r))).collect();
-    let now = custom::merge_owned(&mut servers, owned, wanted);
-    if servers != before {
-        doc.insert("mcpServers".into(), Value::Object(servers));
-        fs::create_dir_all(factory_dir(home)).map_err(|e| e.to_string())?;
-        write_object(&path, doc)?;
-    }
-    Ok(now)
-}
-
-fn owned(r: &Record) -> Vec<String> {
-    r.tools.get(TOOL_ID).cloned().unwrap_or_default()
-}
-
-fn set_owned(r: &mut Record, names: Vec<String>) {
-    if names.is_empty() {
-        r.tools.remove(TOOL_ID);
-    } else {
-        r.tools.insert(TOOL_ID.into(), names);
-    }
-}
-
-/// Writes the org's own servers into droid's mcp.json at launch, in the
-/// same pass as write_config (not under the org's lock, which writes
-/// nothing). `record` is connectors.json; without it nothing is written, as
-/// a server the launcher did not record would never be removed.
-pub fn write_connectors(home: &Path, record: &Path, servers: &[CustomServer]) -> Result<(), String> {
-    let remotes = Remote::all(servers);
+/// The org's own connectors in Factory, the same step in every tool
+/// (decision:launcher-connector-writers-uniform): makes droid's `mcp.json`
+/// hold exactly `remotes` among the names the launcher owns (recorded under
+/// "factory"), and records those names. An empty list removes them (sign
+/// out, Factory turned off); a success then clears the "factory" entry, a
+/// failure keeps it so the next run tries again. The file is read before
+/// anything is written, so one that does not parse is left as it is, and
+/// nothing is created when there is nothing to write or remove.
+///
+/// The OAuth access and refresh tokens droid got for a removed server are
+/// not removed: droid keeps them "globally in your system keyring (or a
+/// fallback file)" (Factory's MCP docs), outside the launcher's folder and
+/// under names the docs do not give; /mcp's Clear Auth in droid removes them.
+fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
+    let wanted: Vec<(String, Value)> = remotes.iter().map(|r| (r.name.clone(), mcp_entry(r))).collect();
     custom::update(record, |r| {
-        let now = sync_mcp(home, &owned(r), &remotes)?;
-        set_owned(r, now);
-        Ok(())
-    })?
-}
-
-/// At sign out and when Factory is turned off: the launcher's servers leave
-/// mcp.json, and their names leave the record. The OAuth access and refresh
-/// tokens droid got for them are not removed: droid keeps them "globally in
-/// your system keyring (or a fallback file)" (Factory's MCP docs), outside
-/// the launcher's folder and under names the docs do not give, so they are
-/// left alone; /mcp's Clear Auth in droid removes them.
-pub fn remove_connectors(home: &Path, record: &Path) -> Result<(), String> {
-    custom::update(record, |r| {
-        let had = owned(r);
-        if had.is_empty() {
+        let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
+        if wanted.is_empty() && owned.is_empty() {
             return Ok(());
         }
-        if mcp_path(home).exists() {
-            sync_mcp(home, &had, &[])?;
+        let path = mcp_path(home);
+        let mut doc = read_object(&path)?;
+        let mut servers = match doc.remove("mcpServers") {
+            None => Map::new(),
+            Some(Value::Object(m)) => m,
+            Some(_) => return Err(format!("{}: \"mcpServers\" is not an object", path.display())),
+        };
+        let before = servers.clone();
+        let now = custom::merge_owned(&mut servers, &owned, wanted);
+        if servers != before {
+            doc.insert("mcpServers".into(), Value::Object(servers));
+            fs::create_dir_all(factory_dir(home)).map_err(|e| e.to_string())?;
+            write_object(&path, doc)?;
         }
-        set_owned(r, Vec::new());
+        if now.is_empty() {
+            r.tools.remove(TOOL_ID);
+        } else {
+            r.tools.insert(TOOL_ID.into(), now);
+        }
         Ok(())
     })?
 }
@@ -408,6 +385,7 @@ pub fn check(output: Option<&str>) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::CustomServer;
 
     const MODELS: &str = r#"[
         { "id": "consus/claude-opus-5:itar", "owned_by": "anthropic", "display_name": "Claude Opus 5" },
@@ -662,14 +640,14 @@ mod tests {
     }
 
     fn owned_in(record: &Path) -> Option<Vec<String>> {
-        Record::load(record).tools.get(TOOL_ID).cloned()
+        custom::Record::load(record).tools.get(TOOL_ID).cloned()
     }
 
     #[test]
     fn connectors_are_written_as_http_with_the_orgs_client_id() {
         let home = temp_home("mcp-write");
         let record = home.join("connectors.json");
-        write_connectors(&home, &record, &org_servers()).unwrap();
+        write_connectors(&home, &Remote::all(&org_servers()), &record).unwrap();
         let m = read(&mcp_path(&home));
         assert_eq!(
             m["mcpServers"],
@@ -691,14 +669,14 @@ mod tests {
         let mine = json!({ "type": "stdio", "command": "my-server" });
         let theirs_issues = json!({ "type": "http", "url": "https://mine.example/mcp" });
         fs::write(mcp_path(&home), json!({ "mcpServers": { "mine": mine, "issues": theirs_issues }, "note": "kept" }).to_string()).unwrap();
-        write_connectors(&home, &record, &org_servers()).unwrap();
+        write_connectors(&home, &Remote::all(&org_servers()), &record).unwrap();
         let m = read(&mcp_path(&home));
         assert_eq!(m["mcpServers"]["mine"], mine);
         assert_eq!(m["mcpServers"]["issues"], theirs_issues, "a name the person already uses is not taken");
         assert_eq!(m["note"], "kept");
         assert_eq!(owned_in(&record), Some(vec!["docs".to_string()]));
 
-        write_connectors(&home, &record, &org_servers()[..1]).unwrap();
+        write_connectors(&home, &Remote::all(&org_servers()[..1]), &record).unwrap();
         let m = read(&mcp_path(&home));
         assert!(m["mcpServers"].get("docs").is_none(), "dropped in the portal, gone here");
         assert_eq!(m["mcpServers"]["mine"], mine);
@@ -710,21 +688,21 @@ mod tests {
     fn none_listed_writes_no_file_and_removal_takes_only_the_launchers() {
         let home = temp_home("mcp-remove");
         let record = home.join("connectors.json");
-        write_connectors(&home, &record, &[]).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         assert!(!mcp_path(&home).exists(), "no file to hold nothing");
         assert!(!record.exists());
 
-        write_connectors(&home, &record, &org_servers()).unwrap();
+        write_connectors(&home, &Remote::all(&org_servers()), &record).unwrap();
         let mut m = read(&mcp_path(&home));
         m["mcpServers"]["mine"] = json!({ "type": "http", "url": "https://mine.example/mcp" });
         fs::write(mcp_path(&home), m.to_string()).unwrap();
         custom::update(&record, |r| r.tools.insert("opencode".into(), vec!["issues".into()])).unwrap();
 
-        remove_connectors(&home, &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         let m = read(&mcp_path(&home));
         assert_eq!(m["mcpServers"], json!({ "mine": { "type": "http", "url": "https://mine.example/mcp" } }));
         assert_eq!(owned_in(&record), None);
-        assert_eq!(Record::load(&record).tools["opencode"], ["issues"], "another tool's names stay");
+        assert_eq!(custom::Record::load(&record).tools["opencode"], ["issues"], "another tool's names stay");
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -735,7 +713,7 @@ mod tests {
         fs::create_dir_all(factory_dir(&home)).unwrap();
         for bad in [&b"{ not json"[..], &br#"{ "mcpServers": [] }"#[..]] {
             fs::write(mcp_path(&home), bad).unwrap();
-            assert!(write_connectors(&home, &record, &org_servers()).is_err());
+            assert!(write_connectors(&home, &Remote::all(&org_servers()), &record).is_err());
             assert_eq!(fs::read(mcp_path(&home)).unwrap(), bad);
             assert!(!record.exists(), "nothing recorded for a file not written");
         }
@@ -746,9 +724,9 @@ mod tests {
     fn a_removal_that_fails_keeps_the_names_for_the_next_run() {
         let home = temp_home("mcp-retry");
         let record = home.join("connectors.json");
-        write_connectors(&home, &record, &org_servers()).unwrap();
+        write_connectors(&home, &Remote::all(&org_servers()), &record).unwrap();
         fs::write(mcp_path(&home), "{ not json").unwrap();
-        assert!(remove_connectors(&home, &record).is_err());
+        assert!(write_connectors(&home, &[], &record).is_err());
         assert_eq!(owned_in(&record), Some(vec!["issues".to_string(), "docs".to_string()]));
         let _ = fs::remove_dir_all(&home);
     }
@@ -757,10 +735,10 @@ mod tests {
     fn removing_without_a_profile_or_names_creates_nothing() {
         let home = temp_home("mcp-none");
         let record = home.join("connectors.json");
-        remove_connectors(&home, &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         assert!(!profile_dir(&home).exists() && !record.exists());
         custom::update(&record, |r| r.tools.insert(TOOL_ID.into(), vec!["issues".into()])).unwrap();
-        remove_connectors(&home, &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         assert!(!profile_dir(&home).exists(), "a recorded name but no file: nothing made");
         assert_eq!(owned_in(&record), None);
         let _ = fs::remove_dir_all(&home);
