@@ -37,6 +37,8 @@ use crate::models::{self, Target};
 
 /// This tool's id in `Tools` and in connectors.json's record.
 pub const TOOL_ID: &str = "chatgpt-desktop";
+/// Its tile's key, under which launch_tool shows a connector notice.
+const TILE: &str = "chatgpt";
 const MCP_SERVERS: &str = "mcp_servers";
 
 // Only these GPT models are served over the Responses API the app speaks,
@@ -168,21 +170,18 @@ fn extra(catalog: Option<&Path>) -> Table {
 /// None to leave whatever the file has. `helper` is the launcher's bare-key
 /// helper, which the app runs for the key.
 pub fn write_config(home: &Path, models_json: &Value, t: &Target, catalog: Option<&Path>, helper: &Path) -> Result<(), String> {
-    write_config_at(&config_path(home), models_json, &extra(catalog), t, Some(helper), TOOL_ID)
+    let path = config_path(home);
+    write_config_at(&path, models_json, &extra(catalog), t, Some(helper))?;
+    // The org's servers, in the same pass (decision:launcher-connector-
+    // writers-uniform): a failure never stops the launch; the tile says so.
+    custom::launch_step(TILE, |record| write_connectors(&path, TOOL_ID, &Remote::all(&t.custom), record));
+    Ok(())
 }
 
 /// The template, then `extra` (keys only this file carries), merged into
 /// the config.toml at `path`; with `helper`, the provider also runs it for
-/// the key. The org's servers are written too, owned under `tool`'s id in
-/// the launcher's record.
-pub fn write_config_at(path: &Path, models_json: &Value, extra: &Table, t: &Target, helper: Option<&Path>, tool: &str) -> Result<(), String> {
-    write_config_with(path, models_json, extra, t, helper, tool, custom::record_path())
-}
-
-/// As write_config_at, with the record at `record`. With no record (unit
-/// tests of the template) no server is written: an unrecorded name could
-/// never be told apart from the person's own again.
-fn write_config_with(path: &Path, models_json: &Value, extra: &Table, t: &Target, helper: Option<&Path>, tool: &str, record: Option<&Path>) -> Result<(), String> {
+/// the key.
+pub fn write_config_at(path: &Path, models_json: &Value, extra: &Table, t: &Target, helper: Option<&Path>) -> Result<(), String> {
     let model = start_model(models_json, t).ok_or_else(|| no_models_message(t))?;
 
     if let Some(dir) = path.parent() {
@@ -221,15 +220,44 @@ fn write_config_with(path: &Path, models_json: &Value, extra: &Table, t: &Target
         }
     }
 
-    let Some(record) = record else {
-        return save(path, &doc);
-    };
-    // The file is written under the record's lock, and the record changes
-    // only once the file holds what it says.
+    save(path, &doc)
+}
+
+/// The org's own connectors in a Codex config.toml, the same step in every
+/// tool (decision:launcher-connector-writers-uniform): makes the
+/// `[mcp_servers]` at `path` hold exactly `remotes` among the names recorded
+/// under `tool` ("codex-cli" for Codex CLI's profile, "chatgpt-desktop" for
+/// the person's own ~/.codex), and records those names. An empty list
+/// removes them (sign out, tool off). The file is written first and the
+/// names recorded after, under the record's lock; a file that does not
+/// parse is left as it is, and so are the names, so a later run retries.
+/// Nothing is created when there is nothing to write or remove, and a file
+/// that held only the launcher's servers goes with them. The OAuth access
+/// and refresh tokens Codex stored are not touched here (tools/connectors.rs,
+/// codex_logout, runs before removal).
+pub(crate) fn write_connectors(path: &Path, tool: &str, remotes: &[Remote], record: &Path) -> Result<(), String> {
     custom::update(record, |r| {
         let owned = r.tools.get(tool).cloned().unwrap_or_default();
-        let now = servers_into(&mut doc, &owned, &Remote::all(&t.custom))?;
-        save(path, &doc)?;
+        if remotes.is_empty() && owned.is_empty() {
+            return Ok(());
+        }
+        let existing = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let mut doc: DocumentMut = existing.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+        let now = servers_into(&mut doc, &owned, remotes)?;
+        if doc.to_string() != existing {
+            if doc.as_table().is_empty() {
+                fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            } else {
+                if let Some(dir) = path.parent() {
+                    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                save(path, &doc)?;
+            }
+        }
         set_owned(r, tool, now);
         Ok(())
     })?
@@ -345,12 +373,16 @@ fn servers_into(doc: &mut DocumentMut, owned: &[String], wanted: &[Remote]) -> R
 /// only when it points there, so a catalog the user set up stays.
 pub fn remove_config(home: &Path, catalog: &Path) -> Result<(), String> {
     let path = config_path(home);
+    // The launcher's servers first, so a file left with nothing is deleted
+    // below; an error is returned after the rest, and the names stay.
+    let servers = custom::remove_step(|record| write_connectors(&path, TOOL_ID, &[], record));
     let ours = fs::read_to_string(&path)
         .ok()
         .and_then(|s| s.parse::<DocumentMut>().ok())
         .and_then(|d| d.get("model_catalog_json").and_then(|v| v.as_str()).map(String::from))
         .is_some_and(|v| Path::new(&v) == catalog);
-    remove_config_at(&path, &extra(ours.then_some(catalog)), TOOL_ID)
+    let settings = remove_config_at(&path, &extra(ours.then_some(catalog)));
+    servers.and(settings)
 }
 
 /// Whether the user's config holds the launcher's settings, so sign out has
@@ -380,46 +412,19 @@ fn launcher_wrote(doc: &DocumentMut) -> bool {
         == Some("CONSUS_API_KEY")
 }
 
-/// Leaves the template's keys in a file the launcher did not write: its
-/// provider, with the key taken from the environment, is the launcher's
-/// mark. The same key names in a user's own Codex config are theirs. The
-/// servers the launcher recorded under `tool` go either way: those names
-/// are its own. The OAuth access and refresh tokens Codex stored for them
-/// are not touched here (see tools/connectors.rs, codex_logout).
-pub fn remove_config_at(path: &Path, extra: &Table, tool: &str) -> Result<(), String> {
-    remove_config_with(path, extra, tool, custom::record_path())
-}
-
-fn remove_config_with(path: &Path, extra: &Table, tool: &str, record: Option<&Path>) -> Result<(), String> {
-    let Some(record) = record else {
-        return remove_from(path, extra, &[]).map(|_| ());
-    };
-    custom::update(record, |r| {
-        let owned = r.tools.get(tool).cloned().unwrap_or_default();
-        remove_from(path, extra, &owned)?;
-        r.tools.remove(tool);
-        Ok(())
-    })?
-}
-
-/// Removes the launcher's servers named in `owned` and, in a file the
-/// launcher wrote, its keys. Whether the file changed.
-fn remove_from(path: &Path, extra: &Table, owned: &[String]) -> Result<bool, String> {
+/// Does nothing to a file the launcher did not write: its provider, with the
+/// key taken from the environment, is the launcher's mark. The same key
+/// names in a user's own Codex config are theirs. The launcher's servers are
+/// removed by write_connectors, before this.
+pub fn remove_config_at(path: &Path, extra: &Table) -> Result<(), String> {
     let Ok(existing) = fs::read_to_string(path) else {
-        return Ok(false);
+        return Ok(());
     };
     let mut doc: DocumentMut = existing
         .parse()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if !owned.is_empty() {
-        servers_into(&mut doc, owned, &[])?;
-    }
-    let had_servers = doc.to_string() != existing;
     if !launcher_wrote(&doc) {
-        if had_servers {
-            fs::write(path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        return Ok(had_servers);
+        return Ok(());
     }
     // The helper entry is the launcher's too, though not in the template.
     if let Some(consus) = doc
@@ -434,9 +439,9 @@ fn remove_from(path: &Path, extra: &Table, owned: &[String]) -> Result<bool, Str
     strip_from(doc.as_table_mut(), extra);
     doc.as_table_mut().remove("model");
     if doc.as_table().is_empty() {
-        return fs::remove_file(path).map(|_| true).map_err(|e| e.to_string());
+        return fs::remove_file(path).map_err(|e| e.to_string());
     }
-    fs::write(path, doc.to_string()).map(|_| true).map_err(|e| format!("{}: {e}", path.display()))
+    fs::write(path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -505,6 +510,18 @@ followUpQueueMode = "steer"
         home.join("connectors.json")
     }
 
+    /// A ChatGPT launch's two steps, with the record at `record`.
+    fn launch(path: &Path, models: &Value, t: &Target, record: &Path) -> Result<(), String> {
+        write_config_at(path, models, &extra(None), t, Some(helper()))?;
+        write_connectors(path, TOOL_ID, &Remote::all(&t.custom), record)
+    }
+
+    /// ChatGPT's removal, with the record at `record`.
+    fn sign_out(path: &Path, record: &Path) -> Result<(), String> {
+        let servers = write_connectors(path, TOOL_ID, &[], record);
+        servers.and(remove_config_at(path, &extra(None)))
+    }
+
     #[test]
     fn the_callback_id_is_codexs() {
         // The value worked out in the connectors write-up for Slack.
@@ -541,7 +558,7 @@ followUpQueueMode = "steer"
             server("crm", json!({ "type": "http", "url": "https://crm.example/mcp", "oauth": { "clientId": "c1", "callbackPort": 4000 } })),
         ]);
         let path = config_path(&home);
-        write_config_with(&path, &models, &extra(None), &t, Some(helper()), TOOL_ID, Some(&record)).unwrap();
+        launch(&path, &models, &t, &record).unwrap();
         let doc: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
         assert_eq!(doc["mcp_servers"]["issues"]["url"].as_str(), Some("https://mcp.example.com/mcp"));
         assert_eq!(doc["mcp_servers"]["docs"]["url"].as_str(), Some("https://mine.example/mcp"), "the person's own name is not taken");
@@ -551,14 +568,14 @@ followUpQueueMode = "steer"
 
         // The org drops crm: only it goes.
         let t = with_servers(vec![server("issues", json!({ "type": "http", "url": "https://mcp.example.com/v2" }))]);
-        write_config_with(&path, &models, &extra(None), &t, Some(helper()), TOOL_ID, Some(&record)).unwrap();
+        launch(&path, &models, &t, &record).unwrap();
         let doc: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
         assert!(doc["mcp_servers"].get("crm").is_none());
         assert_eq!(doc["mcp_servers"]["issues"]["url"].as_str(), Some("https://mcp.example.com/v2"), "changed in the portal, changed here");
         assert_eq!(custom::Record::load(&record).tools[TOOL_ID], ["issues"]);
 
         // The org lists none: the launcher's go, the person's stay.
-        write_config_with(&path, &models, &extra(None), &Target::default(), Some(helper()), TOOL_ID, Some(&record)).unwrap();
+        launch(&path, &models, &Target::default(), &record).unwrap();
         let doc: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
         assert!(doc["mcp_servers"].get("issues").is_none());
         assert!(doc["mcp_servers"].get("mine").is_some() && doc["mcp_servers"].get("docs").is_some());
@@ -573,10 +590,10 @@ followUpQueueMode = "steer"
         let path = config_path(&home);
         fs::write(&path, "notify = [\"x\"]\n\n[mcp_servers.mine]\nurl = \"https://mine.example/mcp\"\n").unwrap();
         let t = with_servers(vec![server("issues", json!({ "type": "http", "url": "https://mcp.example.com/mcp" }))]);
-        write_config_with(&path, &serde_json::from_str(MODELS).unwrap(), &extra(None), &t, Some(helper()), TOOL_ID, Some(&record)).unwrap();
+        launch(&path, &serde_json::from_str(MODELS).unwrap(), &t, &record).unwrap();
         // Another tool's names in the same record are not this tool's.
         custom::update(&record, |r| r.tools.insert("codex-cli".into(), vec!["mine".into()])).unwrap();
-        remove_config_with(&path, &extra(None), TOOL_ID, Some(&record)).unwrap();
+        sign_out(&path, &record).unwrap();
         let doc: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
         assert!(doc["mcp_servers"].get("issues").is_none());
         assert_eq!(doc["mcp_servers"]["mine"]["url"].as_str(), Some("https://mine.example/mcp"));
@@ -596,7 +613,7 @@ followUpQueueMode = "steer"
         let path = config_path(&home);
         fs::write(&path, "model = \"gpt-5.4\"\n\n[mcp_servers.issues]\nurl = \"https://mcp.example.com/mcp\"\n").unwrap();
         custom::update(&record, |r| r.tools.insert(TOOL_ID.into(), vec!["issues".into()])).unwrap();
-        remove_config_with(&path, &extra(None), TOOL_ID, Some(&record)).unwrap();
+        sign_out(&path, &record).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "model = \"gpt-5.4\"\n", "only the server goes; their model stays");
         let _ = fs::remove_dir_all(&home);
     }
@@ -610,8 +627,8 @@ followUpQueueMode = "steer"
             custom: vec![server("issues", json!({ "type": "http", "url": "https://mcp.example.com/mcp" }))],
             ..Target::default()
         };
-        write_config_with(&path, &json!([{ "id": "consus/gpt-5.4:itar" }]), &extra(None), &t, Some(helper()), TOOL_ID, Some(&record)).unwrap();
-        remove_config_with(&path, &extra(None), TOOL_ID, Some(&record)).unwrap();
+        launch(&path, &json!([{ "id": "consus/gpt-5.4:itar" }]), &t, &record).unwrap();
+        sign_out(&path, &record).unwrap();
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&home);
     }
@@ -624,7 +641,7 @@ followUpQueueMode = "steer"
         fs::write(&path, "mcp_servers = 1\n").unwrap();
         custom::update(&record, |r| r.tools.insert(TOOL_ID.into(), vec!["issues".into()])).unwrap();
         let t = with_servers(vec![server("issues", json!({ "type": "http", "url": "https://mcp.example.com/mcp" }))]);
-        let err = write_config_with(&path, &json!([{ "id": "consus/gpt-5.4:itar" }]), &extra(None), &t, Some(helper()), TOOL_ID, Some(&record)).unwrap_err();
+        let err = launch(&path, &json!([{ "id": "consus/gpt-5.4:itar" }]), &t, &record).unwrap_err();
         assert!(err.contains("mcp_servers"), "{err}");
         assert_eq!(custom::Record::load(&record).tools[TOOL_ID], ["issues"]);
         let _ = fs::remove_dir_all(&home);

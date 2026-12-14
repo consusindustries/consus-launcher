@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use toml_edit::{value, DocumentMut, Item, Table};
 
+use crate::custom::{self, Remote};
 use crate::models::{self, Target};
 use crate::{chatgpt, claude_code};
 
@@ -34,6 +35,8 @@ pub const PROFILE_DIR: &str = ".codex-consus-gateway";
 /// `codex` deletes that file (tools/connectors.rs, codex_logout). ChatGPT
 /// is the other case: its home is the person's own (chatgpt.rs).
 pub const TOOL_ID: &str = "codex-cli";
+/// Its tile's key, under which launch_tool shows a connector notice.
+const TILE: &str = "codex";
 
 // The GPT models the gateway serves over the Responses API that Codex speaks
 // (the models endpoint does not say which), each with the bundled Codex entries
@@ -152,7 +155,7 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
     // Codex refuses to start when model_catalog_json names a missing file.
     let with_catalog = cpath.exists();
     let path = config_path(home);
-    chatgpt::write_config_at(&path, models_json, &extra(home, with_catalog), t, None, TOOL_ID)?;
+    chatgpt::write_config_at(&path, models_json, &extra(home, with_catalog), t, None)?;
     if !with_catalog {
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut doc: DocumentMut = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
@@ -160,6 +163,9 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
             fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
+    // The org's servers, in the same pass (decision:launcher-connector-
+    // writers-uniform): a failure never stops the launch; the tile says so.
+    custom::launch_step(TILE, |record| chatgpt::write_connectors(&path, TOOL_ID, &Remote::all(&t.custom), record));
     Ok(())
 }
 
@@ -179,11 +185,16 @@ pub fn delete_mcp_credentials(home: &Path) -> Result<(), String> {
 /// Removes the launcher's keys and its catalog, and leaves everything else,
 /// including the profile directory and its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    chatgpt::remove_config_at(&config_path(home), &extra(home, true), TOOL_ID)?;
+    let path = config_path(home);
+    // The launcher's servers first; an error is returned after the rest,
+    // and the names stay so the next run retries.
+    let servers = custom::remove_step(|record| chatgpt::write_connectors(&path, TOOL_ID, &[], record));
+    chatgpt::remove_config_at(&path, &extra(home, true))?;
     match fs::remove_file(catalog_path(home)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-        _ => Ok(()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
     }
+    servers
 }
 
 #[cfg(test)]
