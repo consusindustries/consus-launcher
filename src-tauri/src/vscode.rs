@@ -262,13 +262,9 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
 
     write_array(&mpath, groups)?;
     write_object(&spath, sdoc)?;
-    // The org's servers, in the same pass. Never a failed launch: the
-    // models work without them, and the next launch tries again.
-    if let Some(record) = custom::record_path() {
-        if let Err(e) = write_servers(home, &Remote::all(&t.custom), record) {
-            eprintln!("VS Code connectors: {e}");
-        }
-    }
+    // The org's servers, in the same pass (decision:launcher-connector-
+    // writers-uniform): a failure never stops the launch; the tile says so.
+    custom::launch_step(TOOL_ID, |record| write_connectors(home, &Remote::all(&t.custom), record));
     Ok(())
 }
 
@@ -296,7 +292,11 @@ fn wanted(remotes: &[Remote]) -> Vec<(String, Value)> {
 /// Nothing is created when there is nothing to write or remove.
 /// With no servers (sign out, VS Code turned off) a success clears the
 /// "vscode" entry, as the record's sign out expects; a failure keeps it.
-fn write_servers(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
+/// The org's own connectors in VS Code, the same step in every tool
+/// (decision:launcher-connector-writers-uniform): makes the instance's
+/// `mcp.json` hold exactly `remotes` among the names the launcher owns, and
+/// records those names. An empty list removes them (sign out, tool off).
+fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
     let wanted = wanted(remotes);
     custom::update(record, |r| {
         let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
@@ -363,7 +363,7 @@ pub fn write_state(home: &Path) -> Result<bool, String> {
 /// file. The key VS Code stored, and the servers' OAuth tokens, stay in VS
 /// Code's own secret storage.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    let servers = custom::record_path().map_or(Ok(()), |record| write_servers(home, &[], record));
+    let servers = custom::remove_step(|record| write_connectors(home, &[], record));
     servers.and(remove_settings(home))
 }
 
@@ -579,7 +579,7 @@ mod tests {
         let home = temp_home("mcp-write");
         let record = home.join("connectors.json");
         let servers = [remote("issues", "https://a.example/mcp", None), remote("crm", "https://b.example/mcp", Some("org-client"))];
-        write_servers(&home, &servers, &record).unwrap();
+        write_connectors(&home, &servers, &record).unwrap();
         let doc = read(&mcp_path(&home));
         assert_eq!(doc, json!({ "servers": { "issues": { "type": "http", "url": "https://a.example/mcp" } } }), "the one with a client id is skipped");
         assert_eq!(recorded(&record), Some(vec!["issues".to_string()]));
@@ -593,7 +593,7 @@ mod tests {
         fs::create_dir_all(user_dir(&home)).unwrap();
         let mine = json!({ "type": "stdio", "command": "my-server" });
         fs::write(mcp_path(&home), json!({ "inputs": [{ "id": "x" }], "servers": { "issues": mine, "local": mine } }).to_string()).unwrap();
-        write_servers(&home, &[remote("issues", "https://a.example/mcp", None), remote("docs", "https://d.example/mcp", None)], &record).unwrap();
+        write_connectors(&home, &[remote("issues", "https://a.example/mcp", None), remote("docs", "https://d.example/mcp", None)], &record).unwrap();
         let doc = read(&mcp_path(&home));
         assert_eq!(doc["inputs"], json!([{ "id": "x" }]));
         assert_eq!(doc["servers"]["issues"], mine, "a name the person uses is not taken");
@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(doc["servers"]["docs"]["url"], "https://d.example/mcp");
         assert_eq!(recorded(&record), Some(vec!["docs".to_string()]));
 
-        write_servers(&home, &[], &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         let doc = read(&mcp_path(&home));
         assert_eq!(doc, json!({ "inputs": [{ "id": "x" }], "servers": { "issues": mine, "local": mine } }), "only the owned name goes");
         assert_eq!(recorded(&record), None);
@@ -612,8 +612,8 @@ mod tests {
     fn a_server_that_gains_a_client_id_or_is_unlisted_goes() {
         let home = temp_home("mcp-change");
         let record = home.join("connectors.json");
-        write_servers(&home, &[remote("issues", "https://a.example/mcp", None), remote("docs", "https://d.example/mcp", None)], &record).unwrap();
-        write_servers(&home, &[remote("issues", "https://a.example/mcp", Some("org-client"))], &record).unwrap();
+        write_connectors(&home, &[remote("issues", "https://a.example/mcp", None), remote("docs", "https://d.example/mcp", None)], &record).unwrap();
+        write_connectors(&home, &[remote("issues", "https://a.example/mcp", Some("org-client"))], &record).unwrap();
         assert_eq!(read(&mcp_path(&home)), json!({ "servers": {} }));
         assert_eq!(recorded(&record), None);
         let _ = fs::remove_dir_all(&home);
@@ -623,7 +623,7 @@ mod tests {
     fn nothing_wanted_and_nothing_owned_creates_nothing() {
         let home = temp_home("mcp-none");
         let record = home.join("connectors.json");
-        write_servers(&home, &[remote("crm", "https://b.example/mcp", Some("org-client"))], &record).unwrap();
+        write_connectors(&home, &[remote("crm", "https://b.example/mcp", Some("org-client"))], &record).unwrap();
         assert!(!mcp_path(&home).exists() && !record.exists());
         let _ = fs::remove_dir_all(&home);
     }
@@ -632,14 +632,14 @@ mod tests {
     fn an_mcp_file_that_does_not_parse_is_left_and_the_names_kept() {
         let home = temp_home("mcp-bad");
         let record = home.join("connectors.json");
-        write_servers(&home, &[remote("issues", "https://a.example/mcp", None)], &record).unwrap();
+        write_connectors(&home, &[remote("issues", "https://a.example/mcp", None)], &record).unwrap();
         let bad = "{\n  // VS Code allows comments\n  \"servers\": {}\n}\n";
         fs::write(mcp_path(&home), bad).unwrap();
-        assert!(write_servers(&home, &[], &record).is_err());
+        assert!(write_connectors(&home, &[], &record).is_err());
         assert_eq!(fs::read_to_string(mcp_path(&home)).unwrap(), bad);
         assert_eq!(recorded(&record), Some(vec!["issues".to_string()]), "kept for the next run");
         fs::write(mcp_path(&home), r#"{ "servers": [] }"#).unwrap();
-        assert!(write_servers(&home, &[], &record).is_err());
+        assert!(write_connectors(&home, &[], &record).is_err());
         let _ = fs::remove_dir_all(&home);
     }
 

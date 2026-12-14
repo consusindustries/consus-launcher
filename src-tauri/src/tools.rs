@@ -1094,15 +1094,29 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
     }
     if t == Tool::VsCode {
         let _ = rect;
-        return vscode::launch(app, &models, &settings.target);
+        let launched = vscode::launch(app.clone(), &models, &settings.target);
+        connector_notice(&app, t);
+        return launched;
     }
     if !cfg!(target_os = "macos") {
         let _ = rect;
-        return other_launch(app, t, &models, &settings.target);
+        let launched = other_launch(app.clone(), t, &models, &settings.target);
+        connector_notice(&app, t);
+        return launched;
     }
-    match app_spec(t) {
-        Some(s) => launch_app(app, t, s, rect, &models, &settings.target),
-        None => launch_terminal(app, t, rect, &models, &settings.target),
+    let launched = match app_spec(t) {
+        Some(s) => launch_app(app.clone(), t, s, rect, &models, &settings.target),
+        None => launch_terminal(app.clone(), t, rect, &models, &settings.target),
+    };
+    connector_notice(&app, t);
+    launched
+}
+
+/// A connector step that failed during this launch (custom::launch_step),
+/// on the tool's tile. The tool opened anyway.
+fn connector_notice(app: &AppHandle, t: Tool) {
+    if let Some(message) = crate::custom::take_notice(key(t)) {
+        let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": message }));
     }
 }
 

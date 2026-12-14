@@ -379,6 +379,37 @@ impl Record {
 /// neither saves over the other's.
 static RECORD_LOCK: Mutex<()> = Mutex::new(());
 
+/// Each tool's connector step at launch, the same in every tool
+/// (decision:launcher-connector-writers-uniform). `write` is the tool's own
+/// `write_connectors` with the record path. With no record (before startup
+/// set it) nothing is written. A failure never stops the launch: the tool
+/// opens without the change, and the message waits here until launch_tool
+/// shows it on the tool's tile (`take_notice`).
+pub fn launch_step(tool: &str, write: impl FnOnce(&Path) -> Result<(), String>) {
+    let Some(record) = record_path() else {
+        return;
+    };
+    if let Err(e) = write(record) {
+        eprintln!("{tool} connectors: {e}");
+        NOTICES.lock().unwrap_or_else(PoisonError::into_inner).insert(tool.to_string(), format!("Your organization's connectors could not be set up this time: {e}"));
+    }
+}
+
+/// The message a failed connector step left for `tool`, once.
+pub fn take_notice(tool: &str) -> Option<String> {
+    NOTICES.lock().unwrap_or_else(PoisonError::into_inner).remove(tool)
+}
+
+/// Each tool's connector step at removal (sign out, or the tool turned
+/// off): the same `write_connectors` with nothing wanted. Errors are
+/// returned, so the names stay recorded and the next run tries again.
+pub fn remove_step(write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    record_path().map_or(Ok(()), write)
+}
+
+static NOTICES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+
 /// Loads the record at `path`, lets `f` change it, and saves it if it
 /// changed, under the record's lock.
 pub fn update<T>(path: &Path, f: impl FnOnce(&mut Record) -> T) -> Result<T, String> {
