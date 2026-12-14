@@ -339,6 +339,31 @@
         "lock": "Managed `opencode.json` from the portal"
       }
     },
+    "opencode-desktop": {
+      "name": "OpenCode Desktop",
+      "file": "opencode.json in the launcher's own OpenCode Desktop config folder (OPENCODE_CONFIG_DIR, ~/.opencode-desktop-consus-gateway), written as OpenCode's is (the same settings, permission keys and provider), plus the environment of the app the launcher starts, which its background engine inherits: OPENCODE_DB naming a database in that folder, and XDG_STATE_HOME naming a state folder in it, so the engine registers there and not as the person's own background service. Beside opencode.json, service.json with the engine's own `port`, written on every launch, lock or not, so it never takes the person's service's port. The lock is OpenCode's managed config: when it exists the launcher writes no opencode.json. macOS only.",
+      "extends": "opencode",
+      "env": {
+        "OPENCODE_DISABLE_FREE_MODELS": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "1"
+      },
+      "lock": {
+        "kind": "managed-config",
+        "paths": {
+          "mac": "/Library/Application Support/opencode/opencode.json",
+          "win": "C:\\ProgramData\\opencode\\opencode.json"
+        },
+        "note": "The same file as OpenCode's; it applies to the desktop app's engine too."
+      },
+      "readme": {
+        "telemetry": "Off: session sharing, the model catalog fetch from models.opencode.ai, OpenCode's free models. The app keeps its own update check, with no setting that turns it off",
+        "web_search": "Denied in the file; its Exa and Parallel switches are also removed from its environment",
+        "web_fetch": "None / any host",
+        "shell": "Not restricted: OpenCode has no sandbox",
+        "leaves_machine": "The app's update check to `opencode.ai`; `ripgrep` from GitHub when its search tools first run, if `rg` is not installed; crash reports, only if the release build carries a Sentry address (not determined from source); the person's own OpenCode console sign-in, if any, fetches that organization's config",
+        "lock": "Managed `opencode.json` from the portal, the same file as OpenCode's"
+      }
+    },
     "factory": {
       "name": "Factory",
       "file": "settings.json in the launcher's own Factory home (FACTORY_HOME_OVERRIDE), plus an org-level file the launcher names in FACTORY_ORG_MANAGED_SETTINGS_LOCAL_PATH that carries lock_only.required, the web-access sandbox, and the default models; the lock is Factory's machine-wide settings.json, which carries settings, the models, the default models and lock_only.required. macOS only.",
