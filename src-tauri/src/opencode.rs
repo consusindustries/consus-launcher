@@ -144,9 +144,12 @@
 // sign out and when the org turns OpenCode off. 2.x keeps them in the
 // `credential` table of OPENCODE_DB (db_path(); V2 cli/src/database-path.ts,
 // core/src/credential/sql.ts:5), row integration_id "mcp_" + the first 16 hex
-// of sha1(name NUL url) (core/src/mcp/index.ts:599-605). The launcher has no
-// SQLite, so those rows stay in the profile's opencode.db, unused unless a
-// server of the same name and URL comes back. `opencode mcp logout <name>`
+// of sha1(name NUL url) (core/src/mcp/index.ts:599-605). The launcher does not
+// delete them (no SQLite, by the Launcher's choice): the 2.x connectors' OAuth
+// access tokens and refresh tokens stay in that table, in the launcher's
+// OpenCode profile folder, after sign out, and are used again only if a
+// server of the same name and URL comes back. Deleting the profile folder
+// (the README's uninstall step "Optional, everything else") removes them. `opencode mcp logout <name>`
 // cannot reach them once the server is gone from the config (it resolves the
 // name through the server list: cli/src/commands/handlers/mcp/resolve.ts);
 // deleting the profile's opencode.db does. 2.x serves its callback on the
