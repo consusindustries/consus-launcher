@@ -18,17 +18,28 @@
 // In settings.json the launcher sets defaultProvider and defaultModel, and
 // only when the current default is not a Consus model this key still has,
 // so a model the user picked in Pi survives the next launch.
+//
+// Connectors (decision:launcher-connectors-every-tool): the org's own remote
+// servers go in mcp.json in the same folder, under `mcpServers`, merged by
+// name with custom::merge_owned (owned names recorded under "pi" in
+// connectors.json). Pi reads `<agent dir>/mcp.json` since 0.99.0 (its
+// docs/mcp.md and extensions/mcp/cli.ts); an older Pi ignores the file.
+// Streamable HTTP only, which every custom::Remote is. Slack: later (its
+// callback port per tool needs the Portal and the CTO to agree first).
+// Pi has no org lock (tools.rs org_policy), so this is always written.
 
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::claude_code::read_object;
+use crate::custom::{self, Remote};
 use crate::models::{self, Target};
 
 pub const PROFILE_DIR: &str = ".pi-consus-gateway";
 const PROVIDER: &str = "consus";
-
+/// The tool's id in connectors.json's per-tool record (tools.rs `key`).
+const TOOL_ID: &str = "pi";
 
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
@@ -40,6 +51,18 @@ fn models_path(home: &Path) -> PathBuf {
 
 fn settings_path(home: &Path) -> PathBuf {
     profile_dir(home).join("settings.json")
+}
+
+fn mcp_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("mcp.json")
+}
+
+/// Where Pi keeps MCP OAuth state (client registration, access token and
+/// refresh token), in plain text: `<agent dir>/mcp-auth.json`, so the
+/// launcher's own folder here (Pi's extensions/mcp/oauth.ts:
+/// `join(getAgentDir(), "mcp-auth.json")`).
+fn mcp_auth_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("mcp-auth.json")
 }
 
 /// Writes a temp file and renames it over the target, so an interrupted
@@ -177,12 +200,133 @@ pub fn write_config(home: &Path, helper: &Path, models_json: &Value, t: &Target)
     }
 
     write_object(&mpath, mdoc)?;
-    write_object(&spath, sdoc)
+    write_object(&spath, sdoc)?;
+    // A connector that cannot be written does not stop Pi from starting.
+    if let Some(record) = custom::record_path() {
+        if let Err(e) = write_connectors(home, &Remote::all(&t.custom), record) {
+            eprintln!("Pi connectors: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Pi's entry for one server. With no client id Pi signs in on its own
+/// (its Client ID Metadata Document, else dynamic registration), so the
+/// address is enough. With the org's client id and port, the redirect is
+/// the one that client was registered with for Claude Code
+/// (`http://localhost:<port>/callback`): Pi's `callbackPort` alone would
+/// send `http://127.0.0.1:<port>/callback`, so `callbackUrl` names it, and
+/// Pi sends it as written. Pi's docs ask the two ports to match.
+fn entry(r: &Remote) -> Value {
+    let mut e = json!({ "url": r.url });
+    if let Some(id) = &r.client_id {
+        let mut oauth = json!({ "clientId": id });
+        if let Some(port) = r.callback_port {
+            oauth["callbackPort"] = json!(port);
+            oauth["callbackUrl"] = json!(format!("http://localhost:{port}/callback"));
+        }
+        e["oauth"] = oauth;
+    }
+    e
+}
+
+/// Makes the launcher's servers in mcp.json what `remotes` says, keeping
+/// every server the person added under a name of their own.
+fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
+    let path = mcp_path(home);
+    custom::update(record, |r| {
+        let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
+        if owned.is_empty() && remotes.is_empty() {
+            return Ok(());
+        }
+        let mut doc = read_object(&path)?;
+        let servers = doc
+            .entry("mcpServers")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| format!("{}: 'mcpServers' is not an object", path.display()))?;
+        let wanted = remotes.iter().map(|x| (x.name.clone(), entry(x))).collect();
+        let now = custom::merge_owned(servers, &owned, wanted);
+        fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
+        write_object(&path, doc)?;
+        if now.is_empty() {
+            r.tools.remove(TOOL_ID);
+        } else {
+            r.tools.insert(TOOL_ID.into(), now);
+        }
+        Ok(())
+    })?
+}
+
+/// Removes the launcher's servers from mcp.json and Pi's stored OAuth state
+/// for them (mcp-auth.json, the same folder), at sign out and when the org
+/// turns Pi off. A server of the person's own, and its sign-in, stay.
+fn remove_connectors(home: &Path, record: &Path) -> Result<(), String> {
+    let path = mcp_path(home);
+    custom::update(record, |r| {
+        let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
+        if owned.is_empty() {
+            return Ok(());
+        }
+        let mut urls = Vec::new();
+        if path.exists() {
+            let mut doc = read_object(&path)?;
+            if let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                urls = owned.iter().filter_map(|n| servers.get(n)?.get("url")?.as_str().map(str::to_string)).collect();
+                custom::merge_owned(servers, &owned, Vec::new());
+                write_object(&path, doc)?;
+            }
+        }
+        remove_tokens(home, &owned, &urls)?;
+        r.tools.remove(TOOL_ID);
+        Ok(())
+    })?
+}
+
+/// Pi's namespace for a server: `mcp__<name>` with `-` as `_` (pi-mcp
+/// naming.ts `mcpNamespace`).
+fn namespace(name: &str) -> String {
+    format!("mcp__{}", name.replace('-', "_"))
+}
+
+/// A URL as JavaScript's `String(new URL(u))` writes the common cases: a
+/// lowercase scheme and host, and `/` for an empty path.
+fn url_key(u: &str) -> String {
+    let Some((scheme, rest)) = u.split_once("://") else {
+        return u.to_string();
+    };
+    let (host, path) = rest.find(['/', '?', '#']).map_or((rest, "/"), |i| rest.split_at(i));
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    format!("{}://{}{}", scheme.to_ascii_lowercase(), host.to_ascii_lowercase(), path)
+}
+
+/// Drops the stored OAuth state of `names` from mcp-auth.json, as `pi mcp
+/// logout` does (oauth.ts `remove`): the key `<namespace>|<url>`, under any
+/// URL, and an older Pi's key, the bare URL, for the URLs the launcher wrote.
+fn remove_tokens(home: &Path, names: &[String], urls: &[String]) -> Result<(), String> {
+    let path = mcp_auth_path(home);
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut doc = read_object(&path)?;
+    let prefixes: Vec<String> = names.iter().map(|n| format!("{}|", namespace(n))).collect();
+    let legacy: Vec<String> = urls.iter().map(|u| url_key(u)).collect();
+    let before = doc.len();
+    doc.retain(|k, _| !prefixes.iter().any(|p| k.starts_with(p.as_str())) && !legacy.contains(k));
+    if doc.len() != before {
+        write_object(&path, doc)?;
+    }
+    Ok(())
 }
 
 /// Removes the launcher's provider and a Consus default, and leaves
 /// everything else, including the profile directory and its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
+    let connectors = custom::record_path().map_or(Ok(()), |record| remove_connectors(home, record));
+    remove_models(home).and(connectors)
+}
+
+fn remove_models(home: &Path) -> Result<(), String> {
     let mpath = models_path(home);
     if mpath.exists() {
         let mut doc = read_object(&mpath)?;
@@ -389,5 +533,108 @@ mod tests {
         assert_eq!(read(&models_path(&a)), read(&models_path(&b)));
         assert_eq!(read(&settings_path(&a)), read(&settings_path(&b)));
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    fn remote(name: &str, url: &str, client: Option<(&str, u16)>) -> Remote {
+        Remote { name: name.into(), url: url.into(), client_id: client.map(|c| c.0.into()), callback_port: client.map(|c| c.1) }
+    }
+
+    #[test]
+    fn a_connector_entry_is_the_address_and_the_orgs_client() {
+        assert_eq!(entry(&remote("docs", "https://a.example/mcp", None)), json!({ "url": "https://a.example/mcp" }));
+        assert_eq!(
+            entry(&remote("issues", "https://b.example/mcp", Some(("abc", 3119)))),
+            json!({ "url": "https://b.example/mcp",
+                    "oauth": { "clientId": "abc", "callbackPort": 3119, "callbackUrl": "http://localhost:3119/callback" } })
+        );
+        let no_port = Remote { callback_port: None, ..remote("x", "https://c.example/mcp", Some(("id", 1))) };
+        assert_eq!(entry(&no_port)["oauth"], json!({ "clientId": "id" }));
+    }
+
+    #[test]
+    fn connectors_merge_with_the_persons_own_and_go_at_removal() {
+        let home = temp_home("connectors");
+        let record = home.join("connectors.json");
+        fs::create_dir_all(profile_dir(&home)).unwrap();
+        fs::write(mcp_path(&home), r#"{ "mcpServers": { "mine": { "url": "https://me.example/mcp" }, "docs": { "url": "https://me.example/docs" } }, "autoEnableCodemode": false }"#).unwrap();
+
+        write_connectors(&home, &[remote("docs", "https://org.example/docs", None), remote("issues", "https://Org.example", Some(("abc", 3119)))], &record).unwrap();
+        let m = read(&mcp_path(&home));
+        assert_eq!(m["autoEnableCodemode"], false);
+        assert_eq!(m["mcpServers"]["mine"]["url"], "https://me.example/mcp");
+        assert_eq!(m["mcpServers"]["docs"]["url"], "https://me.example/docs", "a name the person uses stays theirs");
+        assert_eq!(m["mcpServers"]["issues"]["oauth"]["clientId"], "abc");
+        assert_eq!(custom::Record::load(&record).tools["pi"], ["issues"]);
+
+        // The org drops "issues" and adds "wiki": only owned names change.
+        write_connectors(&home, &[remote("wiki-pages", "https://org.example/wiki", None)], &record).unwrap();
+        let m = read(&mcp_path(&home));
+        assert!(m["mcpServers"].get("issues").is_none());
+        assert_eq!(m["mcpServers"]["wiki-pages"]["url"], "https://org.example/wiki");
+        assert_eq!(custom::Record::load(&record).tools["pi"], ["wiki-pages"]);
+
+        // Signed in to both; removal drops only the launcher's server's state.
+        fs::write(
+            mcp_auth_path(&home),
+            r#"{ "mcp__wiki_pages|https://org.example/wiki": { "tokens": {} },
+                 "https://org.example/wiki": { "tokens": {} },
+                 "mcp__mine|https://me.example/mcp": { "tokens": {} } }"#,
+        )
+        .unwrap();
+        remove_connectors(&home, &record).unwrap();
+        let m = read(&mcp_path(&home));
+        assert_eq!(m["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["docs", "mine"]);
+        assert_eq!(read(&mcp_auth_path(&home)), json!({ "mcp__mine|https://me.example/mcp": { "tokens": {} } }));
+        assert!(!custom::Record::load(&record).tools.contains_key("pi"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_org_with_no_connectors_writes_no_mcp_json() {
+        let home = temp_home("no-connectors");
+        let record = home.join("connectors.json");
+        write_connectors(&home, &[], &record).unwrap();
+        remove_connectors(&home, &record).unwrap();
+        assert!(!mcp_path(&home).exists());
+        // Once owned, the last name going leaves an empty map, not the file gone.
+        write_connectors(&home, &[remote("docs", "https://org.example/docs", None)], &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
+        assert_eq!(read(&mcp_path(&home)), json!({ "mcpServers": {} }));
+        assert!(!custom::Record::load(&record).tools.contains_key("pi"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_unreadable_mcp_json_changes_nothing() {
+        let home = temp_home("bad-mcp");
+        let record = home.join("connectors.json");
+        fs::create_dir_all(profile_dir(&home)).unwrap();
+        fs::write(mcp_path(&home), "{ nope").unwrap();
+        assert!(write_connectors(&home, &[remote("docs", "https://org.example/docs", None)], &record).is_err());
+        assert_eq!(fs::read_to_string(mcp_path(&home)).unwrap(), "{ nope");
+        assert!(!record.exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn urls_are_keyed_as_pi_keys_them() {
+        assert_eq!(url_key("HTTPS://Org.Example"), "https://org.example/");
+        assert_eq!(url_key("https://org.example/MCP?x=1"), "https://org.example/MCP?x=1");
+        assert_eq!(url_key("https://org.example?x=1"), "https://org.example/?x=1");
+        assert_eq!(namespace("wiki-pages"), "mcp__wiki_pages");
+    }
+
+    #[test]
+    fn sign_out_keeps_the_record_until_pi_has_removed_its_servers() {
+        let home = temp_home("sign-out");
+        let record = home.join("connectors.json");
+        write_connectors(&home, &[remote("docs", "https://org.example/docs", None)], &record).unwrap();
+        custom::sign_out(&record, true).unwrap();
+        assert_eq!(custom::Record::load(&record).tools["pi"], ["docs"], "the record stays while Pi still holds names");
+        remove_connectors(&home, &record).unwrap();
+        assert!(read(&mcp_path(&home))["mcpServers"].get("docs").is_none());
+        custom::sign_out(&record, true).unwrap();
+        assert!(!record.exists());
+        let _ = fs::remove_dir_all(&home);
     }
 }

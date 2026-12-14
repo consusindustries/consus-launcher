@@ -502,7 +502,6 @@ fn canonical(v: &Value, out: &mut String) {
 /// strict name; a server with only a Claude Desktop blob goes too when that
 /// blob names a URL and the name is a strict one. Claude Desktop's own
 /// servers (`server`, no URL) exist only in Claude Desktop.
-// Until the first tool's writer uses them (the per-tool branches built on this one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
