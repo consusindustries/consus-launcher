@@ -623,4 +623,18 @@ mod tests {
         assert_eq!(url_key("https://org.example?x=1"), "https://org.example/?x=1");
         assert_eq!(namespace("wiki-pages"), "mcp__wiki_pages");
     }
+
+    #[test]
+    fn sign_out_keeps_the_record_until_pi_has_removed_its_servers() {
+        let home = temp_home("sign-out");
+        let record = home.join("connectors.json");
+        write_connectors(&home, &[remote("docs", "https://org.example/docs", None)], &record).unwrap();
+        custom::sign_out(&record, true).unwrap();
+        assert_eq!(custom::Record::load(&record).tools["pi"], ["docs"], "the record stays while Pi still holds names");
+        remove_connectors(&home, &record).unwrap();
+        assert!(read(&mcp_path(&home))["mcpServers"].get("docs").is_none());
+        custom::sign_out(&record, true).unwrap();
+        assert!(!record.exists());
+        let _ = fs::remove_dir_all(&home);
+    }
 }
