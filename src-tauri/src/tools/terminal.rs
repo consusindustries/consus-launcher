@@ -330,6 +330,13 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
                 let helper = helper_path(&helper_dir, FACTORY_HELPER_NAME);
                 config::write_helper(&helper)?;
                 factory::write_config(&home, &helper, models, target)?;
+                // A connector that cannot be written (the person's mcp.json
+                // will not parse) is a notice, not a refused launch.
+                if let Some(record) = crate::custom::record_path() {
+                    if let Err(e) = factory::write_connectors(&home, record, &target.custom) {
+                        let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": format!("Connectors not set up: {e}") }));
+                    }
+                }
                 let org = factory::org_path(&home);
                 match factory_check(&cli, &work, &profile, &org) {
                     factory::Check::Refuse => return Err(FACTORY_REFUSED.into()),
