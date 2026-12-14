@@ -494,7 +494,6 @@ fn canonical(v: &Value, out: &mut String) {
 /// blob names a URL and the name is a strict one. Claude Desktop's own
 /// servers (`server`, no URL) exist only in Claude Desktop.
 // Until the first tool's writer uses them (the per-tool branches built on this one).
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
@@ -505,7 +504,6 @@ pub struct Remote {
     pub callback_port: Option<u16>,
 }
 
-#[allow(dead_code)]
 impl Remote {
     pub fn of(s: &CustomServer) -> Option<Remote> {
         if !valid_name(&s.name) {
@@ -530,7 +528,6 @@ impl Remote {
 /// `owned` (what it wrote before) and those wanted now. A name the person
 /// already uses for their own server is left alone and not taken. Returns
 /// the names the launcher owns afterwards, to record for the next run.
-#[allow(dead_code)]
 pub fn merge_owned(obj: &mut Map<String, Value>, owned: &[String], wanted: Vec<(String, Value)>) -> Vec<String> {
     for name in owned {
         if !wanted.iter().any(|(n, _)| n == name) {
