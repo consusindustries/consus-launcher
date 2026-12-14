@@ -19,7 +19,7 @@
 //   Tools            [tools] the tools shown, as an array or a
 //                    comma-separated string of: claude-desktop,
 //                    chatgpt-desktop, claude-code, codex-cli, pi, opencode,
-//                    factory, vscode; absent, every tool but OpenCode,
+//                    cline, factory, vscode; absent, every tool but OpenCode, Cline,
 //                    Factory and VS Code, which are opt-in
 //   OrgName          [org_name] shown in the launcher's header
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
@@ -53,13 +53,14 @@ use crate::models::{valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_
 pub const DOMAIN: &str = "io.consus.launcher";
 
 /// The portal's tool ids, and the launcher's key for each.
-const TOOL_IDS: [(&str, &str); 8] = [
+const TOOL_IDS: [(&str, &str); 9] = [
     ("claude-desktop", "desktop"),
     ("chatgpt-desktop", "chatgpt"),
     ("claude-code", "code"),
     ("codex-cli", "codex"),
     ("pi", "pi"),
     ("opencode", "opencode"),
+    ("cline", "cline"),
     ("factory", "factory"),
     ("vscode", "vscode"),
 ];
@@ -68,9 +69,9 @@ const TOOL_IDS: [(&str, &str); 8] = [
 /// with their own identity, which an admin should choose to allow, and VS
 /// Code takes the key by a paste, which an admin should choose too. The
 /// portal's default (`fromDocument(null)`) leaves out the same tools.
-/// OpenCode takes the key in its environment and cannot keep it from the
-/// commands its agent runs, so an admin should choose it too.
-const DEFAULT_OFF: [&str; 3] = ["factory", "vscode", "opencode"];
+/// OpenCode and Cline take the key in their environment and cannot keep it
+/// from the commands their agent runs, so an admin should choose them too.
+const DEFAULT_OFF: [&str; 4] = ["factory", "vscode", "opencode", "cline"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {

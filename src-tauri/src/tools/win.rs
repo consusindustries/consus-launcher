@@ -23,10 +23,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::{
     chatgpt_catalog, chatgpt_no_catalog, claude_code_policy, helper_path, key, launch_claude_connectors, name, ours, output_within, track,
-    Running, Tool, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, OPENCODE_ICON, PI_HELPER_NAME, PI_ICON,
+    Running, Tool, CLINE_ICON, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, OPENCODE_ICON, PI_HELPER_NAME, PI_ICON,
 };
 use crate::models::Target;
-use crate::{chatgpt, claude_code, codex, config, keychain, opencode, pi};
+use crate::{chatgpt, claude_code, cline, codex, config, keychain, opencode, pi};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -168,6 +168,7 @@ fn terminal_cli(t: Tool) -> Option<PathBuf> {
         Tool::Codex => cli("codex").or_else(chatgpt_codex),
         Tool::Pi => cli("pi"),
         Tool::OpenCode => cli("opencode"),
+        Tool::Cline => cli("cline"),
         Tool::Desktop | Tool::ChatGpt | Tool::Factory | Tool::VsCode => None,
     }
 }
@@ -220,6 +221,7 @@ fn icon(t: Tool) -> Option<String> {
             .map(|b| format!("data:image/png;base64,{}", b64(&b))),
         Tool::Pi => Some(format!("data:image/svg+xml;base64,{}", b64(PI_ICON.as_bytes()))),
         Tool::OpenCode => Some(format!("data:image/svg+xml;base64,{}", b64(OPENCODE_ICON.as_bytes()))),
+        Tool::Cline => Some(format!("data:image/svg+xml;base64,{}", b64(CLINE_ICON.as_bytes()))),
         // VS Code's comes from its own install (tools/vscode.rs).
         Tool::Factory | Tool::VsCode => None,
     };
@@ -247,7 +249,7 @@ pub fn status(t: Tool) -> (bool, Option<String>) {
     let installed = match t {
         Tool::Desktop => claude_desktop_exe().is_some(),
         Tool::ChatGpt => chatgpt_exe().is_some(),
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode => terminal_cli(t).is_some(),
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline => terminal_cli(t).is_some(),
         // macOS only until its Windows release; tools.rs never offers it here.
         Tool::Factory => false,
         // Found by tools/vscode.rs; detect_tools never asks here.
@@ -279,6 +281,18 @@ fn all_pids() -> Vec<u32> {
         .lines()
         .filter_map(|l| l.split("\",\"").nth(1).and_then(|p| p.trim_matches('"').parse().ok()))
         .collect()
+}
+
+/// A running process's command line (Win32_Process.CommandLine).
+pub(super) fn command_line(pid: u32) -> Option<String> {
+    let q = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+    let o = hidden("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &q]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|c| !c.is_empty())
+}
+
+/// Ends a process and what it started.
+pub(super) fn end_tree(pid: u32) {
+    let _ = hidden("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
 }
 
 pub(super) fn alive(pid: u32) -> bool {
@@ -438,7 +452,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     }
     let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let work = claude_code::work_dir(&home);
-    let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode);
+    let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline);
     let mut cmd = match t {
         Tool::Factory => return Err("Factory is not available on Windows yet.".into()),
         Tool::VsCode => return Err("VS Code is opened by tools/vscode.rs.".into()),
@@ -560,6 +574,25 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             for (k, v) in crate::policy::policy().env_of("opencode") {
                 c.env(k, v);
             }
+            c
+        }
+        Tool::Cline => {
+            let exe = terminal_cli(t).ok_or("Cline is not installed.")?;
+            let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            cline::write_config(&home, models, target)?;
+            super::stop_cline_hub(&home);
+            let mut c = cli_command(&exe);
+            scrub(&mut c, |n| super::terminal::CLINE_SCRUB.matches(n));
+            c.env("CLINE_DIR", cline::profile_dir(&home)).env("OPENAI_API_KEY", key);
+            for (k, v) in crate::policy::policy().env_of("cline") {
+                c.env(k, v);
+            }
+            // The data folder CLINE_SANDBOX names: the profile's own (cline.rs, the hub).
+            c.env("CLINE_SANDBOX_DATA_DIR", cline::data_dir(&home));
+            // The key is in OPENAI_API_KEY, which the agent's commands
+            // inherit: an OpenAI SDK in one sends it to OPENAI_BASE_URL,
+            // or to api.openai.com when unset. So name the gateway.
+            c.env("OPENAI_BASE_URL", target.v1());
             c
         }
     };

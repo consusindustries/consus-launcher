@@ -241,6 +241,25 @@ impl Policy {
         self.env_of("pi")
     }
 
+    /// Cline's static global-settings.json keys (telemetryOptOut).
+    pub fn cline_static(&self) -> Map<String, Value> {
+        self.tool("cline").settings.clone()
+    }
+
+    /// Cline's global-settings.json values that follow the org's web-access
+    /// setting: the names in `disabledTools` (its web fetch tool, unless web
+    /// access is on) and the entries under `tools` (web search off either
+    /// way).
+    pub fn cline_variant(&self, web_access: bool) -> (Vec<String>, Map<String, Value>) {
+        let v = self.web("cline", web_access);
+        let disabled = v
+            .get("disabledTools")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|n| n.as_str().expect("disabledTools holds tool names").to_string()).collect())
+            .unwrap_or_default();
+        (disabled, v.get("tools").and_then(Value::as_object).cloned().unwrap_or_default())
+    }
+
     /// OpenCode's static top-level keys (the launcher adds the provider and
     /// the models).
     pub fn opencode_static(&self) -> Map<String, Value> {
@@ -263,7 +282,7 @@ impl Policy {
         keys
     }
 
-    /// The environment of a terminal tool that has one (Pi, OpenCode),
+    /// The environment of a terminal tool that has one (Pi, OpenCode, Cline),
     /// sorted by name (the order has no meaning).
     pub fn env_of(&self, id: &str) -> Vec<(String, String)> {
         self.tool(id).env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -463,7 +482,7 @@ mod tests {
         assert_eq!(p.schema, 1);
         assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "bump policy.launcher with the version");
         let ids: Vec<&str> = p.tools.keys().map(String::as_str).collect();
-        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "codex-cli", "factory", "opencode", "pi", "vscode"]);
+        assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "opencode", "pi", "vscode"]);
         for (id, t) in &p.tools {
             assert!(!t.name.is_empty(), "{id} has a name");
             if let Some(base) = &t.extends {
@@ -574,7 +593,7 @@ mod tests {
         let mut out = String::from(
             "| | Inference | Vendor telemetry and updates | Web search | Web fetch, off / on | Agent shell network, off / on | What still leaves the machine | Lock it for the user |\n|---|---|---|---|---|---|---|---|\n",
         );
-        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "factory", "vscode"] {
+        for id in ["claude-desktop", "claude-code", "chatgpt-desktop", "codex-cli", "pi", "opencode", "cline", "factory", "vscode"] {
             let t = p.tool(id);
             let r = &t.readme;
             out.push_str(&format!(
@@ -759,6 +778,11 @@ mod tests {
         assert_eq!(p.opencode_static()["enabled_providers"], serde_json::json!(["consus"]));
         assert_eq!(p.opencode_static()["share"], "disabled");
         assert!(p.opencode_lock_path().ends_with("opencode.json"));
+        assert_eq!(names("cline"), ["CLINE_NO_AUTO_UPDATE", "CLINE_SANDBOX", "CLINE_SESSION_BACKEND_MODE", "CLINE_TELEMETRY_DISABLED", "DO_NOT_TRACK", "E2E_TEST"]);
+        assert_eq!(p.cline_static()["telemetryOptOut"], true);
+        let search_off = serde_json::json!({ "web_search": { "enabled": false } });
+        assert_eq!(p.cline_variant(false), (vec!["fetch_web_content".to_string()], search_off.as_object().unwrap().clone()));
+        assert_eq!(p.cline_variant(true), (vec![], search_off.as_object().unwrap().clone()), "web search stays off either way");
         assert_eq!(leaf_paths(&serde_json::json!({ "a": { "b": 1, "c": {} }, "d": [] })), ["a.b", "a.c", "d"]);
     }
 
