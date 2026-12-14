@@ -143,10 +143,19 @@ fn policy_env(id: &str) -> String {
     crate::policy::policy().env_of(id).into_iter().map(|(k, v)| format!(" {k}=\"{v}\"")).collect()
 }
 
-/// Cline's environment: the policy document's, and the data folder its
-/// CLINE_SANDBOX names, which is the profile's own (cline.rs, the hub).
-fn cline_env(home: &Path) -> String {
-    format!("{} CLINE_SANDBOX_DATA_DIR=\"{}\"", policy_env("cline"), cline::data_dir(home).display())
+/// Cline's environment: the policy document's, the data folder its
+/// CLINE_SANDBOX names, which is the profile's own (cline.rs, the hub), and
+/// OPENAI_BASE_URL, the gateway. Cline's key is in OPENAI_API_KEY, which
+/// every command its agent runs inherits; an OpenAI SDK in one of them
+/// sends that key to OPENAI_BASE_URL, and to api.openai.com when it is
+/// unset. Naming the gateway there keeps the key from going to OpenAI.
+/// The address can come from the portal's document, so one this script's
+/// double quotes cannot carry is left out, not escaped.
+fn cline_env(home: &Path, target: &Target) -> String {
+    let base = target.v1();
+    let plain = !base.chars().any(|c| matches!(c, '"' | '$' | '`' | '\\' | '\'') || c.is_control() || c.is_whitespace());
+    let base_url = if plain { format!(" OPENAI_BASE_URL=\"{base}\"") } else { String::new() };
+    format!("{} CLINE_SANDBOX_DATA_DIR=\"{}\"{base_url}", policy_env("cline"), cline::data_dir(home).display())
 }
 
 /// A terminal script that fetches the key from the keychain helper into
@@ -279,7 +288,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             let profile = cline::profile_dir(&home);
             // Cline's openai-compatible provider reads the key from
             // OPENAI_API_KEY when providers.json has none (cline.rs).
-            Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &cline_env(&home), &cli))
+            Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &cline_env(&home, target), &cli))
         }
         Tool::Factory => {
             let cli = cli(app, "droid").ok_or("Factory is not installed.")?;
@@ -367,15 +376,20 @@ mod tests {
     fn the_cline_script_fetches_the_key_into_the_tools_environment_only() {
         let p = |s: &str| PathBuf::from(s);
         let (work, helper, bin) = (p("/Users/x/Consus"), p("/Users/x/Library/Application Support/io.consus.launcher/cline-key-helper"), p("/Users/x/.local/bin"));
-        let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &cline_env(&p("/Users/x")), &p("/Users/x/.local/bin/cline"));
+        let gw = Target { endpoint: "https://gw.example".into(), ..Target::default() };
+        let c = key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, &bin, "CLINE_DIR", &p("/Users/x/.cline-consus-gateway"), &cline_env(&p("/Users/x"), &gw), &p("/Users/x/.local/bin/cline"));
         assert!(c.starts_with("cd \"/Users/x/Consus\" || exit 1; for v in $(env | grep -oE \"^((CLINE|OPENAI)[A-Za-z0-9_]*)=\""), "{c}");
         assert!(c.contains(" OPENAI_API_KEY=\"$(\"/Users/x/Library/Application Support/io.consus.launcher/cline-key-helper\")\" || exit 1;"), "{c}");
         // CLINE_SANDBOX keeps interactive runs off the hub; its data folder is the profile's own, so nothing moves.
         // The data folder is joined by the platform's own rule (this script runs on macOS only; the tests also run on Windows).
         let data = cline::data_dir(&p("/Users/x"));
         assert!(data.ends_with(".cline-consus-gateway/data") && data.starts_with("/Users/x"), "{}", data.display());
-        assert!(c.contains(&format!(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SANDBOX=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\" CLINE_SANDBOX_DATA_DIR=\"{}\"; clear; exec \"/Users/x/.local/bin/cline\"", data.display())), "{c}");
+        assert!(c.contains(&format!(" export PATH=\"/Users/x/.local/bin:$PATH\" OPENAI_API_KEY CLINE_DIR=\"/Users/x/.cline-consus-gateway\" CLINE_NO_AUTO_UPDATE=\"1\" CLINE_SANDBOX=\"1\" CLINE_SESSION_BACKEND_MODE=\"local\" CLINE_TELEMETRY_DISABLED=\"1\" DO_NOT_TRACK=\"1\" E2E_TEST=\"true\" CLINE_SANDBOX_DATA_DIR=\"{}\" OPENAI_BASE_URL=\"https://gw.example/v1\"; clear; exec \"/Users/x/.local/bin/cline\"", data.display())), "{c}");
         assert!(!c.contains('\''), "nothing Terminal's quoting cannot carry: {c}");
+        // A stray OpenAI SDK call from the agent's commands goes to the gateway, not to OpenAI.
+        assert!(c.contains(" OPENAI_BASE_URL=\"https://gw.example/v1\"; clear; exec "), "{c}");
+        let odd = Target { endpoint: "https://gw.example/$(id)".into(), ..Target::default() };
+        assert!(!cline_env(&p("/Users/x"), &odd).contains("OPENAI_BASE_URL"), "an address the quotes cannot carry is left out");
         assert!(CLINE_SCRUB.matches("OPENAI_BASE_URL") && CLINE_SCRUB.matches("CLINE_DATA_DIR") && !CLINE_SCRUB.matches("PATH"));
         assert!(CLINE_SCRUB.matches("CLINE_GLOBAL_SETTINGS_PATH"));
     }

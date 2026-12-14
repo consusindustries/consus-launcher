@@ -566,6 +566,10 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             }
             // The data folder CLINE_SANDBOX names: the profile's own (cline.rs, the hub).
             c.env("CLINE_SANDBOX_DATA_DIR", cline::data_dir(&home));
+            // The key is in OPENAI_API_KEY, which the agent's commands
+            // inherit: an OpenAI SDK in one sends it to OPENAI_BASE_URL,
+            // or to api.openai.com when unset. So name the gateway.
+            c.env("OPENAI_BASE_URL", target.v1());
             c
         }
     };
