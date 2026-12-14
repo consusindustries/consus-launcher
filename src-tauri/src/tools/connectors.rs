@@ -67,6 +67,68 @@ pub(super) fn node_and_script(cmd: &Path, path_dirs: &[PathBuf]) -> Option<(Path
     Some((node, script))
 }
 
+/// The `codex` the launcher runs for `codex mcp logout`, ready for
+/// arguments: the person's own, else the one inside ChatGPT. An npm install
+/// is a Node script; its node sits next to it.
+#[cfg(not(windows))]
+fn codex_command(app: &AppHandle) -> Option<Command> {
+    let cli = codex_cli(app)?;
+    let mut c = Command::new(&cli);
+    if let Some(bin) = cli.parent() {
+        c.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    }
+    Some(c)
+}
+
+#[cfg(windows)]
+fn codex_command(_app: &AppHandle) -> Option<Command> {
+    win::codex_command()
+}
+
+/// Before Codex CLI's or ChatGPT's settings are removed (sign out, or the
+/// tool turned off): asks Codex to delete the OAuth access and refresh
+/// tokens it stored for each server the launcher wrote, while the server is
+/// still in config.toml (`codex mcp logout` finds the server there). Codex
+/// keeps them in the keychain, service "Codex MCP Credentials", or in
+/// `$CODEX_HOME/.credentials.json`: for Codex CLI the launcher's profile,
+/// for ChatGPT the person's own `~/.codex`, whose credentials file holds
+/// their own servers' tokens too and is never deleted. With no `codex` on
+/// the machine the tokens stay where Codex put them (README, Connectors).
+/// A server the org removes while signed in keeps its tokens the same way
+/// until Codex's own logout. Names come from the record, which holds only
+/// strict names (custom::Record::load).
+pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
+    let (id, codex_home) = match t {
+        Tool::Codex => (codex::TOOL_ID, Some(codex::profile_dir(home))),
+        Tool::ChatGpt => (chatgpt::TOOL_ID, None),
+        _ => return,
+    };
+    let Some(record) = custom::record_path() else {
+        return;
+    };
+    let names = custom::Record::load(record).tools.get(id).cloned().unwrap_or_default();
+    for name in names {
+        let Some(mut c) = codex_command(app) else {
+            return;
+        };
+        for (k, _) in std::env::vars_os() {
+            if super::terminal::CODEX_SCRUB.matches(&k.to_string_lossy().to_uppercase()) {
+                c.env_remove(k);
+            }
+        }
+        match &codex_home {
+            Some(h) => c.env("CODEX_HOME", h),
+            None => c.env_remove("CODEX_HOME"),
+        };
+        let work = claude_code::work_dir(home);
+        if work.is_dir() {
+            c.current_dir(work);
+        }
+        c.args(["mcp", "logout", &name]);
+        let _ = output_within(&mut c, Duration::from_secs(15));
+    }
+}
+
 const CONNECTORS_NOT_SET: &str =
     "Claude Code's connectors could not be updated this time, so one may be missing or still listed. Open Claude Code again to retry.";
 

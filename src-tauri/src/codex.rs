@@ -26,6 +26,13 @@ use crate::models::{self, Target};
 use crate::{chatgpt, claude_code};
 
 pub const PROFILE_DIR: &str = ".codex-consus-gateway";
+/// This tool's id in `Tools` and in connectors.json's record. The org's
+/// servers go into this profile's config.toml (chatgpt::write_config_at),
+/// owned under this id. Codex keeps their OAuth access and refresh tokens
+/// in the keychain ("Codex MCP Credentials") or in this profile's
+/// .credentials.json; sign out asks Codex to delete them
+/// (tools/connectors.rs, codex_logout).
+pub const TOOL_ID: &str = "codex-cli";
 
 // The GPT models the gateway serves over the Responses API that Codex speaks
 // (the models endpoint does not say which), each with the bundled Codex entries
@@ -144,7 +151,7 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
     // Codex refuses to start when model_catalog_json names a missing file.
     let with_catalog = cpath.exists();
     let path = config_path(home);
-    chatgpt::write_config_at(&path, models_json, &extra(home, with_catalog), t, None)?;
+    chatgpt::write_config_at(&path, models_json, &extra(home, with_catalog), t, None, TOOL_ID)?;
     if !with_catalog {
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut doc: DocumentMut = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
@@ -158,7 +165,7 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
 /// Removes the launcher's keys and its catalog, and leaves everything else,
 /// including the profile directory and its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    chatgpt::remove_config_at(&config_path(home), &extra(home, true))?;
+    chatgpt::remove_config_at(&config_path(home), &extra(home, true), TOOL_ID)?;
     match fs::remove_file(catalog_path(home)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
         _ => Ok(()),

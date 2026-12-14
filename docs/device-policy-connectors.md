@@ -50,7 +50,11 @@ unlocked one get the same Slack.
 
 - **Slack only in 1.4.0; Claude Desktop and Claude Code.** ChatGPT and Codex are out: Codex
   builds its OAuth redirect on a random loopback port and path, which a Slack app cannot
-  register (tested; Slack answers "redirect_uri did not match"). Pi is out: MCP in Pi is an
+  register (tested; Slack answers "redirect_uri did not match"). Since Codex 0.160 a
+  server's `oauth` table takes a fixed `callback_port` and `callback_url` (the path must end
+  in Codex's per-server callback id), so the org's own servers now go to Codex CLI and
+  ChatGPT too (README, Connectors); Slack stays out of both until a Codex callback port is
+  agreed with the portal. Pi is out: MCP in Pi is an
   extension a person installs, and the launcher installs nothing.
 - **The document section is the single source.** The launcher renders its two entries
   from it; the portal renders the two lock entries from the vendored copy. No URL, port,
