@@ -21,7 +21,7 @@ mod terminal;
 pub(crate) mod vscode;
 #[cfg(windows)]
 mod win;
-use connectors::{launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
+use connectors::{codex_logout, launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
 use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB};
 use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, opencode, pi, settings};
 
@@ -1246,6 +1246,7 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             } else {
                 Ok(())
             };
+            codex_logout(&app, &home, t);
             remove_config(&home, &catalog, t).and(closed)
         })
         // Last, after every tool's removal has read the owned names it needs
@@ -1259,7 +1260,7 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
 fn holds_launcher_config(home: &Path, t: Tool) -> bool {
     match t {
         Tool::Desktop => config::has_claude_desktop(home),
-        Tool::ChatGpt => chatgpt::has_config(home),
+        Tool::ChatGpt => chatgpt::has_config(home) || chatgpt::has_servers(),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => false,
     }
 }
@@ -1294,6 +1295,7 @@ pub fn remove_turned_off(app: &AppHandle) {
         // A running app writes its config back when it quits; the next
         // start tries again.
         if !app_running(t) {
+            codex_logout(app, &home, t);
             let _ = remove_config(&home, &catalog, t);
         }
         if t == Tool::Code {

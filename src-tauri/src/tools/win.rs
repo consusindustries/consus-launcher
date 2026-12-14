@@ -403,6 +403,14 @@ fn scrub(cmd: &mut Command, drop: impl Fn(&str) -> bool) {
     }
 }
 
+/// The `codex` the launcher runs for `codex mcp logout`, with no console
+/// window.
+pub(super) fn codex_command() -> Option<Command> {
+    let mut c = cli_command(&terminal_cli(Tool::Codex)?);
+    c.creation_flags(CREATE_NO_WINDOW);
+    Some(c)
+}
+
 /// The `claude` the launcher runs for `claude mcp`, with no console window.
 pub(super) fn claude_command() -> Option<Command> {
     let mut c = cli_command(&terminal_cli(Tool::Code)?);
