@@ -743,6 +743,17 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_that_fails_keeps_the_names_for_the_next_run() {
+        let home = temp_home("mcp-retry");
+        let record = home.join("connectors.json");
+        write_connectors(&home, &record, &org_servers()).unwrap();
+        fs::write(mcp_path(&home), "{ not json").unwrap();
+        assert!(remove_connectors(&home, &record).is_err());
+        assert_eq!(owned_in(&record), Some(vec!["issues".to_string(), "docs".to_string()]));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn removing_without_a_profile_or_names_creates_nothing() {
         let home = temp_home("mcp-none");
         let record = home.join("connectors.json");
