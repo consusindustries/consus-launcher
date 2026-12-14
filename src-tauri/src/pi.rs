@@ -201,12 +201,7 @@ pub fn write_config(home: &Path, helper: &Path, models_json: &Value, t: &Target)
 
     write_object(&mpath, mdoc)?;
     write_object(&spath, sdoc)?;
-    // A connector that cannot be written does not stop Pi from starting.
-    if let Some(record) = custom::record_path() {
-        if let Err(e) = write_connectors(home, &Remote::all(&t.custom), record) {
-            eprintln!("Pi connectors: {e}");
-        }
-    }
+    custom::launch_step(TOOL_ID, |record| write_connectors(home, &Remote::all(&t.custom), record));
     Ok(())
 }
 
@@ -230,13 +225,26 @@ fn entry(r: &Remote) -> Value {
     e
 }
 
-/// Makes the launcher's servers in mcp.json what `remotes` says, keeping
-/// every server the person added under a name of their own.
+/// The org's own connectors in Pi, the same step in every tool
+/// (decision:launcher-connector-writers-uniform): makes `mcp.json` in the
+/// launcher's Pi folder hold exactly `remotes` among the names the launcher
+/// owns (recorded under "pi"), and records those names; a server the person
+/// added under a name of their own stays. An empty list removes them (sign
+/// out, Pi turned off), and then also Pi's stored OAuth state for them in
+/// mcp-auth.json, the same folder. The file is written first and the names
+/// recorded after, under the record's lock; a file that does not parse is
+/// left as it is, and so are the recorded names, so a later run still knows
+/// them. Nothing is created when there is nothing to write or remove.
 fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
     let path = mcp_path(home);
     custom::update(record, |r| {
         let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
         if owned.is_empty() && remotes.is_empty() {
+            return Ok(());
+        }
+        if remotes.is_empty() && !path.exists() {
+            remove_tokens(home, &owned, &[])?;
+            r.tools.remove(TOOL_ID);
             return Ok(());
         }
         let mut doc = read_object(&path)?;
@@ -245,40 +253,19 @@ fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<()
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or_else(|| format!("{}: 'mcpServers' is not an object", path.display()))?;
+        let urls: Vec<String> = owned.iter().filter_map(|n| servers.get(n)?.get("url")?.as_str().map(str::to_string)).collect();
         let wanted = remotes.iter().map(|x| (x.name.clone(), entry(x))).collect();
         let now = custom::merge_owned(servers, &owned, wanted);
         fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
         write_object(&path, doc)?;
+        if remotes.is_empty() {
+            remove_tokens(home, &owned, &urls)?;
+        }
         if now.is_empty() {
             r.tools.remove(TOOL_ID);
         } else {
             r.tools.insert(TOOL_ID.into(), now);
         }
-        Ok(())
-    })?
-}
-
-/// Removes the launcher's servers from mcp.json and Pi's stored OAuth state
-/// for them (mcp-auth.json, the same folder), at sign out and when the org
-/// turns Pi off. A server of the person's own, and its sign-in, stay.
-fn remove_connectors(home: &Path, record: &Path) -> Result<(), String> {
-    let path = mcp_path(home);
-    custom::update(record, |r| {
-        let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
-        if owned.is_empty() {
-            return Ok(());
-        }
-        let mut urls = Vec::new();
-        if path.exists() {
-            let mut doc = read_object(&path)?;
-            if let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) {
-                urls = owned.iter().filter_map(|n| servers.get(n)?.get("url")?.as_str().map(str::to_string)).collect();
-                custom::merge_owned(servers, &owned, Vec::new());
-                write_object(&path, doc)?;
-            }
-        }
-        remove_tokens(home, &owned, &urls)?;
-        r.tools.remove(TOOL_ID);
         Ok(())
     })?
 }
@@ -322,8 +309,9 @@ fn remove_tokens(home: &Path, names: &[String], urls: &[String]) -> Result<(), S
 /// Removes the launcher's provider and a Consus default, and leaves
 /// everything else, including the profile directory and its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    let connectors = custom::record_path().map_or(Ok(()), |record| remove_connectors(home, record));
-    remove_models(home).and(connectors)
+    let models = remove_models(home);
+    let servers = custom::remove_step(|record| write_connectors(home, &[], record));
+    models.and(servers)
 }
 
 fn remove_models(home: &Path) -> Result<(), String> {
@@ -581,7 +569,7 @@ mod tests {
                  "mcp__mine|https://me.example/mcp": { "tokens": {} } }"#,
         )
         .unwrap();
-        remove_connectors(&home, &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         let m = read(&mcp_path(&home));
         assert_eq!(m["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["docs", "mine"]);
         assert_eq!(read(&mcp_auth_path(&home)), json!({ "mcp__mine|https://me.example/mcp": { "tokens": {} } }));
@@ -594,7 +582,7 @@ mod tests {
         let home = temp_home("no-connectors");
         let record = home.join("connectors.json");
         write_connectors(&home, &[], &record).unwrap();
-        remove_connectors(&home, &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         assert!(!mcp_path(&home).exists());
         // Once owned, the last name going leaves an empty map, not the file gone.
         write_connectors(&home, &[remote("docs", "https://org.example/docs", None)], &record).unwrap();
@@ -631,7 +619,7 @@ mod tests {
         write_connectors(&home, &[remote("docs", "https://org.example/docs", None)], &record).unwrap();
         custom::sign_out(&record, true).unwrap();
         assert_eq!(custom::Record::load(&record).tools["pi"], ["docs"], "the record stays while Pi still holds names");
-        remove_connectors(&home, &record).unwrap();
+        write_connectors(&home, &[], &record).unwrap();
         assert!(read(&mcp_path(&home))["mcpServers"].get("docs").is_none());
         custom::sign_out(&record, true).unwrap();
         assert!(!record.exists());
