@@ -145,8 +145,12 @@
 // `credential` table of OPENCODE_DB (db_path(); V2 cli/src/database-path.ts,
 // core/src/credential/sql.ts:5), row integration_id "mcp_" + the first 16 hex
 // of sha1(name NUL url) (core/src/mcp/index.ts:599-605). The launcher has no
-// SQLite, so those rows stay, in the profile, unused unless a server of the
-// same name and URL comes back; `opencode mcp logout <name>` removes them.
+// SQLite, so those rows stay in the profile's opencode.db, unused unless a
+// server of the same name and URL comes back. `opencode mcp logout <name>`
+// cannot reach them once the server is gone from the config (it resolves the
+// name through the server list: cli/src/commands/handlers/mcp/resolve.ts);
+// deleting the profile's opencode.db does. 2.x serves its callback on the
+// redirectUri's path (core/src/mcp/oauth.ts:572-578), so one entry fits both.
 
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -399,7 +403,11 @@ fn forget_tokens(home: &Path, names: &[String]) -> Result<(), String> {
     if names.is_empty() || !path.exists() {
         return Ok(());
     }
-    let mut doc = read_object(&path)?;
+    // OpenCode reads a file it cannot parse as empty (mcp/auth.ts:65-69); so
+    // does this, and leaves it alone rather than failing the launch.
+    let Ok(mut doc) = read_object(&path) else {
+        return Ok(());
+    };
     let before = doc.len();
     doc.retain(|k, _| !names.contains(k));
     if doc.len() == before {
@@ -481,14 +489,24 @@ fn write_config_with(home: &Path, lock: &Path, models_json: &Value, t: &Target, 
     if consus_model(doc.get("small_model"), &ids).is_none() {
         doc.insert("small_model".into(), json!(format!("{PROVIDER}/{}", background(&list))));
     }
-    let before = owned(record);
-    let now = set_mcp(&mut doc, &before, &Remote::all(&t.custom)).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Without a record (no config folder) nothing is written that could
+    // not be removed later.
+    let mut gone = Vec::new();
+    let mut now = None;
+    if record.is_some() {
+        let before = owned(record);
+        let names = set_mcp(&mut doc, &before, &Remote::all(&t.custom)).map_err(|e| format!("{}: {e}", path.display()))?;
+        gone = before.into_iter().filter(|n| !names.contains(n)).collect();
+        now = Some(names);
+    }
     write_object(&path, doc)?;
-    // Recorded only once the file holds them; a server the org dropped
-    // loses its 1.x tokens with it.
-    record_owned(record, now.clone())?;
-    let gone: Vec<String> = before.into_iter().filter(|n| !now.contains(n)).collect();
+    // A server the org dropped loses its 1.x tokens with it, before the
+    // record forgets the name, so a failure is retried at the next launch.
+    // Names are recorded only once the file holds them.
     forget_tokens(home, &gone)?;
+    if let Some(names) = now {
+        record_owned(record, names)?;
+    }
     seed_npm(&profile_dir(home))?;
     Ok(true)
 }
@@ -838,6 +856,30 @@ mod tests {
         remove_config_with(&home, Some(&record)).unwrap();
         assert_eq!(read(&config_path(&home))["mcp"], json!({ "mine": { "type": "local", "command": ["x"] } }));
         assert_eq!(read(&auth), json!({ "mine": { "tokens": { "accessToken": "m" } } }));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_unreadable_token_file_does_not_block_the_launch() {
+        let home = temp_home("mcp-auth-bad");
+        let record = home.join("connectors.json");
+        connect(&home, &record, &org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))])).unwrap();
+        let auth = mcp_auth_path(&home);
+        fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        fs::write(&auth, "{").unwrap();
+        connect(&home, &record, &Target::default()).unwrap();
+        assert!(read(&config_path(&home)).get("mcp").is_none());
+        assert_eq!(fs::read_to_string(&auth).unwrap(), "{", "left as OpenCode would read it: empty");
+        remove_config_with(&home, Some(&record)).unwrap();
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn without_a_record_no_connector_is_written() {
+        let home = temp_home("mcp-norecord");
+        let t = org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))]);
+        assert!(write_config_with(&home, &no_lock(&home), &serde_json::from_str(MODELS).unwrap(), &t, None).unwrap());
+        assert!(read(&config_path(&home)).get("mcp").is_none(), "it could never be removed");
         let _ = fs::remove_dir_all(&home);
     }
 
