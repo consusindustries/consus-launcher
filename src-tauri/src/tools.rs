@@ -1248,7 +1248,9 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             };
             remove_config(&home, &catalog, t).and(closed)
         })
-        .chain([sign_out_connectors(&app, &home)])
+        // Last, after every tool's removal has read the owned names it needs
+        // from the record: `once_with`, since an array would run it first.
+        .chain(std::iter::once_with(|| sign_out_connectors(&app, &home)))
         .fold(Ok(()), Result::and)
 }
 
