@@ -247,6 +247,8 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
                 );
             }
             codex::write_config(&home, models, bundled.as_ref(), target)?;
+            // One left by an earlier run holds the key it started with.
+            super::connectors::stop_codex_daemon(app, &home);
             fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             // Codex reads the key from CONSUS_API_KEY (env_http_headers), so
             // the script fetches it from the keychain helper into Codex's

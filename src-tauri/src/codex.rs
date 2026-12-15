@@ -16,6 +16,18 @@
 // window and reasoning efforts. Without it /model cannot list Consus models
 // and Codex assumes a small context window. Which models, and the entry each
 // is cloned from, is the guide's table; names and limits are the gateway's.
+//
+// The daemon. Codex 0.178 starts a background app server from this profile
+// (<profile>/packages/app-server-daemon, `--managed-daemon`) and runs its
+// windows through it. It inherits the first window's environment,
+// CONSUS_API_KEY included, and outlives it; the next window joins it and
+// sends that first key, so after a sign out and a new sign in Codex kept
+// sending the revoked key. Observed 2026-12-15 on macOS with 0.178.0-alpha.5
+// and fake keys. `daemon_auto_start = false` (extra, below) keeps a window
+// from starting one, but a window still joins one already running, so the
+// launcher also asks it to stop, with `codex app-server daemon stop`, before
+// each launch and at sign out (tools/connectors.rs, stop_codex_daemon). A
+// Codex that does not know the feature ignores it in the file.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -130,6 +142,10 @@ fn extra(home: &Path, with_catalog: bool) -> Table {
         v.decor_mut().clear();
         t.insert(k, Item::Value(v));
     }
+    // No background process holding the key (the daemon, above).
+    let mut features = Table::new();
+    features.insert("daemon_auto_start", value(false));
+    t.insert("features", Item::Table(features));
     let mut trust = Table::new();
     trust.insert("trust_level", value("trusted"));
     let mut projects = Table::new();
@@ -167,6 +183,12 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
     // writers-uniform): a failure never stops the launch; the tile says so.
     custom::launch_step(TILE, |record| chatgpt::write_connectors(&path, TOOL_ID, &Remote::all(&t.custom), record));
     Ok(())
+}
+
+/// Whether this profile's Codex daemon left its pid file, so one may be
+/// running; `codex app-server daemon stop` removes the file.
+pub fn has_daemon(home: &Path) -> bool {
+    profile_dir(home).join("app-server-daemon").join("daemon.pid").is_file()
 }
 
 /// The files under a Codex home where Codex keeps MCP OAuth access and
@@ -318,6 +340,8 @@ mod tests {
         assert_eq!(doc["model"].as_str(), Some("gpt-5.6-terra:itar"));
         assert_eq!(doc["model_provider"].as_str(), Some("consus"));
         assert_eq!(doc["check_for_update_on_startup"].as_bool(), Some(false));
+        assert_eq!(doc["features"]["daemon_auto_start"].as_bool(), Some(false), "no process outlives the window with its key");
+        assert_eq!(doc["features"]["apps"].as_bool(), Some(false), "the template's features stay");
         assert_eq!(doc["model_catalog_json"].as_str(), Some(catalog_path(&home).to_str().unwrap()));
         let work = claude_code::work_dir(&home).display().to_string();
         assert_eq!(doc["projects"][work.as_str()]["trust_level"].as_str(), Some("trusted"));
@@ -326,6 +350,7 @@ mod tests {
         remove_config(&home).unwrap();
         let doc: DocumentMut = fs::read_to_string(config_path(&home)).unwrap().parse().unwrap();
         assert!(doc.get("model_provider").is_none() && doc.get("check_for_update_on_startup").is_none());
+        assert!(doc.get("features").is_none());
         assert!(doc["projects"].get(work.as_str()).is_none());
         assert_eq!(doc["projects"]["/Users/x/proj"]["trust_level"].as_str(), Some("trusted"));
         assert!(doc.get("notify").is_some());
@@ -350,6 +375,20 @@ mod tests {
         assert!(profile_dir(&home).join("auth.json").exists());
         assert!(profile_dir(&home).join("secrets/other.age").exists());
         delete_mcp_credentials(&home).unwrap();
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_daemon_is_known_by_its_pid_file_in_this_profile_only() {
+        let home = temp_home("daemon");
+        fs::create_dir_all(home.join(".codex/app-server-daemon")).unwrap();
+        fs::write(home.join(".codex/app-server-daemon/daemon.pid"), "{}").unwrap();
+        assert!(!has_daemon(&home), "the person's own Codex is not ours to stop");
+        fs::create_dir_all(profile_dir(&home).join("app-server-daemon")).unwrap();
+        fs::write(profile_dir(&home).join("app-server-daemon/daemon.pid.lock"), "").unwrap();
+        assert!(!has_daemon(&home));
+        fs::write(profile_dir(&home).join("app-server-daemon/daemon.pid"), "{}").unwrap();
+        assert!(has_daemon(&home));
         let _ = fs::remove_dir_all(&home);
     }
 

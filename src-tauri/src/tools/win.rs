@@ -538,6 +538,8 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
                 let _ = app.emit("tool-notice", json!({ "tool": super::key(t), "message": CODEX_NO_LIST }));
             }
             codex::write_config(&home, models, bundled.as_ref(), target)?;
+            // One left by an earlier run holds the key it started with.
+            super::connectors::stop_codex_daemon(&app, &home);
             let mut c = cli_command(&exe);
             if exe.ends_with(PACKAGED_CODEX) {
                 // ChatGPT's own engine (26.1123), standing in for Codex CLI:

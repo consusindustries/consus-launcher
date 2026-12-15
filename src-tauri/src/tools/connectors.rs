@@ -115,6 +115,8 @@ fn codex_command(_app: &AppHandle, _t: Tool) -> Option<Command> {
 pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
     match t {
         Tool::Codex => {
+            // First: it holds the key and the signed-in connectors.
+            stop_codex_daemon(app, home);
             let profile = codex::profile_dir(home);
             if !logout_each(app, home, t, codex::TOOL_ID, Some(&profile)) {
                 let _ = codex::delete_mcp_credentials(home);
@@ -125,6 +127,35 @@ pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
         }
         _ => {}
     }
+}
+
+/// Stops the background process Codex started from the launcher's profile,
+/// which keeps the key it was started with and which the next window would
+/// join (codex.rs, the daemon). Before each Codex launch and at sign out.
+/// Never the one of the person's own `~/.codex`.
+pub(super) fn stop_codex_daemon(app: &AppHandle, home: &Path) {
+    if !codex::has_daemon(home) {
+        return;
+    }
+    if let Some(mut c) = codex_command(app, Tool::Codex) {
+        in_codex_home(&mut c, Some(&codex::profile_dir(home)));
+        c.args(["app-server", "daemon", "stop"]);
+        let _ = output_within(&mut c, Duration::from_secs(15));
+    }
+}
+
+/// Runs `c` in the Codex home given, or in Codex's default `~/.codex`,
+/// with the launcher's own CODEX* and OPENAI* variables scrubbed.
+fn in_codex_home(c: &mut Command, codex_home: Option<&Path>) {
+    for (k, _) in std::env::vars_os() {
+        if super::terminal::CODEX_SCRUB.matches(&k.to_string_lossy().to_uppercase()) {
+            c.env_remove(k);
+        }
+    }
+    match codex_home {
+        Some(h) => c.env("CODEX_HOME", h),
+        None => c.env_remove("CODEX_HOME"),
+    };
 }
 
 /// What goes before `mcp logout <name>`, one run each: nothing, then the
@@ -144,15 +175,7 @@ fn logout_each(app: &AppHandle, home: &Path, t: Tool, id: &str, codex_home: Opti
         let Some(mut c) = codex_command(app, t) else {
             return false;
         };
-        for (k, _) in std::env::vars_os() {
-            if super::terminal::CODEX_SCRUB.matches(&k.to_string_lossy().to_uppercase()) {
-                c.env_remove(k);
-            }
-        }
-        match codex_home {
-            Some(h) => c.env("CODEX_HOME", h),
-            None => c.env_remove("CODEX_HOME"),
-        };
+        in_codex_home(&mut c, codex_home);
         let work = claude_code::work_dir(home);
         if work.is_dir() {
             c.current_dir(work);
