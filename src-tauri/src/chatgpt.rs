@@ -22,8 +22,11 @@
 // [mcp_servers.<name>] tables (servers_into, below). This file is the
 // person's own, so only names the launcher recorded as its own
 // (connectors.json, under "chatgpt-desktop") are ever replaced or removed.
-// Written, not yet checked in the app: that ChatGPT reads mcp_servers as
-// Codex does is from its docs only.
+// Checked in the app 2026-12-15 (macOS, ChatGPT 26.1212.32238, Codex mode,
+// local test servers): a server with no sign-in, one the app registers
+// itself with, and one with a pre-set client ID were each read from here,
+// signed in to, and used from a chat on a Consus model. Not checked: the
+// app's other mode, Windows.
 
 use base64::Engine as _;
 use serde_json::{Map, Value};

@@ -169,17 +169,25 @@ pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t
     Ok(())
 }
 
-/// Deletes the file where Codex keeps MCP OAuth access and refresh tokens
-/// when it does not use the keychain: this profile's `.credentials.json`.
-/// The profile is the launcher's, so at sign out the file goes whole when no
-/// `codex` can be asked to log out server by server. Never for ChatGPT,
-/// whose home is the person's own `~/.codex`.
+/// The files under a Codex home where Codex keeps MCP OAuth access and
+/// refresh tokens when it does not use the keychain: the plain one, and the
+/// encrypted one of its `secret_auth_storage` feature.
+const MCP_CREDENTIALS: [&str; 2] = [".credentials.json", "secrets/mcp_oauth.age"];
+
+/// Deletes this profile's MCP_CREDENTIALS. The profile is the launcher's, so
+/// at sign out the files go whole when no `codex` can be asked to log out
+/// server by server. Never for ChatGPT, whose home is the person's own
+/// `~/.codex`.
 pub fn delete_mcp_credentials(home: &Path) -> Result<(), String> {
-    let path = profile_dir(home).join(".credentials.json");
-    match fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
-        _ => Ok(()),
-    }
+    let remove = |file: &str| {
+        let path = profile_dir(home).join(file);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        }
+    };
+    // Both are tried; the first error is returned.
+    MCP_CREDENTIALS.map(remove).into_iter().fold(Ok(()), Result::and)
 }
 
 /// Removes the launcher's keys and its catalog, and leaves everything else,
@@ -328,15 +336,19 @@ mod tests {
     #[test]
     fn the_profiles_mcp_credentials_go_and_nothing_else() {
         let home = temp_home("creds");
-        fs::create_dir_all(profile_dir(&home)).unwrap();
-        fs::write(profile_dir(&home).join(".credentials.json"), "{}").unwrap();
-        fs::write(profile_dir(&home).join("auth.json"), "{}").unwrap();
-        fs::create_dir_all(home.join(".codex")).unwrap();
-        fs::write(home.join(".codex/.credentials.json"), "{}").unwrap();
+        for dir in [profile_dir(&home), home.join(".codex")] {
+            fs::create_dir_all(dir.join("secrets")).unwrap();
+            for f in MCP_CREDENTIALS.into_iter().chain(["auth.json", "secrets/other.age"]) {
+                fs::write(dir.join(f), "{}").unwrap();
+            }
+        }
         delete_mcp_credentials(&home).unwrap();
-        assert!(!profile_dir(&home).join(".credentials.json").exists());
+        for f in MCP_CREDENTIALS {
+            assert!(!profile_dir(&home).join(f).exists(), "{f}");
+            assert!(home.join(".codex").join(f).exists(), "the person's own Codex home is never touched: {f}");
+        }
         assert!(profile_dir(&home).join("auth.json").exists());
-        assert!(home.join(".codex/.credentials.json").exists(), "the person's own Codex home is never touched");
+        assert!(profile_dir(&home).join("secrets/other.age").exists());
         delete_mcp_credentials(&home).unwrap();
         let _ = fs::remove_dir_all(&home);
     }
