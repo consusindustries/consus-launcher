@@ -235,6 +235,5 @@ date, VS Code version, OS".
 
 - An extension that would remove the paste.
 - The Claude Code and Codex extensions inside VS Code, tab completions, semantic search,
-  and embeddings. MCP servers are no longer out of scope: the org's own remote servers go to the
-  instance's `mcp.json` (`src-tauri/src/vscode.rs`, top comment); not yet run in VS Code.
+  embeddings, and MCP servers in VS Code.
 - Linux.

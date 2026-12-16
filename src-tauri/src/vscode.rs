@@ -17,37 +17,6 @@
 // GitHub sign-in and lists no Consus model.
 //
 // The key is never written: the person pastes it into VS Code, which keeps it.
-//
-// A fourth file, data/User/mcp.json: the org's own MCP servers (the custom
-// connectors, decision:launcher-connectors-every-tool), each as
-// `servers.<name> = {"type": "http", "url": …}`. That is the editor-managed
-// format VS Code reads from a profile's mcp.json (docs: copilot/reference/
-// mcp-configuration, 2026-12-09). The newer portable `mcpServers` format
-// (flat `oauthClientId`) is read only from ~/.copilot/mcp-config.json and a
-// workspace's .mcp.json: the first is the person's own Copilot folder,
-// shared with their own VS Code, so the launcher never writes it. Copilot
-// sessions do not read profile mcp.json themselves, but VS Code forwards
-// eligible definitions from it to them; a plain http server with no
-// ${input:…} is eligible. Seen in the docs only; not run.
-//
-// No server gets a client id. VS Code's OAuth redirect is fixed at
-// http://127.0.0.1:33418/ or https://vscode.dev/redirect (its client
-// metadata document, extension guide "Authorization"), with no port key, so
-// an org client id registered for another redirect cannot sign in. A server
-// with one is skipped, with one log line; without one VS Code uses its
-// client metadata document or registers itself. Slack (the built-in `slack`
-// kind): later, once its callback per tool is agreed.
-//
-// Owned names: recorded under "vscode" in the launcher's connectors.json;
-// only those are ever changed or removed, never a server of the person's.
-// OAuth access and refresh tokens for these servers live in VS Code's secret
-// storage (the OS keychain on macOS), outside ~/.vscode-consus-gateway, so
-// the launcher does not touch them; a removed server's tokens stay there.
-//
-// Under the org's VS Code lock this file is written too, as the other three
-// are: a user mcp.json cannot weaken a managed policy, and the portal's lock
-// sets no MCP policy. An org MCP policy (chat.mcp.access, "ChatMCP"), if an
-// admin sets one, wins over these servers; the launcher never changes it.
 
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -55,7 +24,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::claude_code::read_object;
-use crate::custom::{self, Remote};
 use crate::models::{self, Target};
 use crate::pi::{by_maker, write_object};
 use crate::policy::policy;
@@ -99,13 +67,6 @@ fn models_path(home: &Path) -> PathBuf {
 fn settings_path(home: &Path) -> PathBuf {
     user_dir(home).join("settings.json")
 }
-
-fn mcp_path(home: &Path) -> PathBuf {
-    user_dir(home).join("mcp.json")
-}
-
-/// The tool's id in the record's `tools` (tools::key(Tool::VsCode)).
-const TOOL_ID: &str = "vscode";
 
 fn state_path(home: &Path) -> PathBuf {
     user_dir(home).join("globalStorage").join("state.vscdb")
@@ -261,69 +222,7 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     sdoc.extend(model_settings(models_json, t, &list));
 
     write_array(&mpath, groups)?;
-    write_object(&spath, sdoc)?;
-    // The org's servers, in the same pass (decision:launcher-connector-
-    // writers-uniform): a failure never stops the launch; the tile says so.
-    custom::launch_step(TOOL_ID, |record| write_connectors(home, &Remote::all(&t.custom), record));
-    Ok(())
-}
-
-/// The servers VS Code is given: every remote server without a client id,
-/// as `{"type": "http", "url"}`. One with a client id is left out (see the
-/// top of this file), so one VS Code already holds goes at the next write.
-fn wanted(remotes: &[Remote]) -> Vec<(String, Value)> {
-    remotes
-        .iter()
-        .filter(|r| {
-            if r.client_id.is_some() {
-                eprintln!("VS Code: connector {} skipped: it carries the org's client id, and VS Code's sign-in redirect is fixed", r.name);
-            }
-            r.client_id.is_none()
-        })
-        .map(|r| (r.name.clone(), json!({ "type": "http", "url": r.url })))
-        .collect()
-}
-
-/// Makes the launcher's servers in mcp.json what `remotes` says, touching
-/// only the names recorded under "vscode" in the record at `record`. The
-/// file is written first and the names recorded after, under the record's
-/// lock; a file that does not parse (VS Code allows comments there) is left
-/// as it is, and so are the recorded names, so a later run still knows them.
-/// Nothing is created when there is nothing to write or remove.
-/// With no servers (sign out, VS Code turned off) a success clears the
-/// "vscode" entry, as the record's sign out expects; a failure keeps it.
-/// The org's own connectors in VS Code, the same step in every tool
-/// (decision:launcher-connector-writers-uniform): makes the instance's
-/// `mcp.json` hold exactly `remotes` among the names the launcher owns, and
-/// records those names. An empty list removes them (sign out, tool off).
-fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
-    let wanted = wanted(remotes);
-    custom::update(record, |r| {
-        let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
-        if wanted.is_empty() && owned.is_empty() {
-            return Ok(());
-        }
-        let path = mcp_path(home);
-        let mut doc = read_object(&path)?;
-        let mut servers = match doc.remove("servers") {
-            None => Map::new(),
-            Some(Value::Object(m)) => m,
-            Some(_) => return Err(format!("{}: \"servers\" is not an object", path.display())),
-        };
-        let before = servers.clone();
-        let now = custom::merge_owned(&mut servers, &owned, wanted);
-        if servers != before {
-            doc.insert("servers".into(), Value::Object(servers));
-            fs::create_dir_all(user_dir(home)).map_err(|e| e.to_string())?;
-            write_object(&path, doc)?;
-        }
-        if now.is_empty() {
-            r.tools.remove(TOOL_ID);
-        } else {
-            r.tools.insert(TOOL_ID.into(), now);
-        }
-        Ok(())
-    })?
+    write_object(&spath, sdoc)
 }
 
 /// What the person can act on when settings.json does not parse: VS Code
@@ -358,16 +257,10 @@ pub fn write_state(home: &Path) -> Result<bool, String> {
     }
 }
 
-/// Removes the launcher's group, the settings and the servers it owns, and
-/// leaves the rest, including the folder, its chat history and the state
-/// file. The key VS Code stored, and the servers' OAuth tokens, stay in VS
-/// Code's own secret storage.
+/// Removes the launcher's group and the settings it owns, and leaves the
+/// rest, including the folder, its chat history and the state file. The
+/// key VS Code stored stays in VS Code's own store.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    let servers = custom::remove_step(|record| write_connectors(home, &[], record));
-    servers.and(remove_settings(home))
-}
-
-fn remove_settings(home: &Path) -> Result<(), String> {
     let mpath = models_path(home);
     if mpath.exists() {
         let mut groups = read_array(&mpath)?;
@@ -563,83 +456,6 @@ mod tests {
         assert!(!write_state(&home).unwrap());
         assert_eq!(fs::read(state_path(&home)).unwrap(), b"VS Code's own");
         assert_eq!(fs::read_dir(state_path(&home).parent().unwrap()).unwrap().count(), 1, "no temp file left");
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    fn remote(name: &str, url: &str, client_id: Option<&str>) -> Remote {
-        Remote { name: name.into(), url: url.into(), client_id: client_id.map(str::to_string), callback_port: client_id.map(|_| 3119) }
-    }
-
-    fn recorded(record: &Path) -> Option<Vec<String>> {
-        custom::Record::load(record).tools.get(TOOL_ID).cloned()
-    }
-
-    #[test]
-    fn servers_are_written_as_http_without_a_client_id_and_recorded() {
-        let home = temp_home("mcp-write");
-        let record = home.join("connectors.json");
-        let servers = [remote("issues", "https://a.example/mcp", None), remote("crm", "https://b.example/mcp", Some("org-client"))];
-        write_connectors(&home, &servers, &record).unwrap();
-        let doc = read(&mcp_path(&home));
-        assert_eq!(doc, json!({ "servers": { "issues": { "type": "http", "url": "https://a.example/mcp" } } }), "the one with a client id is skipped");
-        assert_eq!(recorded(&record), Some(vec!["issues".to_string()]));
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn the_persons_servers_and_other_keys_are_kept() {
-        let home = temp_home("mcp-merge");
-        let record = home.join("connectors.json");
-        fs::create_dir_all(user_dir(&home)).unwrap();
-        let mine = json!({ "type": "stdio", "command": "my-server" });
-        fs::write(mcp_path(&home), json!({ "inputs": [{ "id": "x" }], "servers": { "issues": mine, "local": mine } }).to_string()).unwrap();
-        write_connectors(&home, &[remote("issues", "https://a.example/mcp", None), remote("docs", "https://d.example/mcp", None)], &record).unwrap();
-        let doc = read(&mcp_path(&home));
-        assert_eq!(doc["inputs"], json!([{ "id": "x" }]));
-        assert_eq!(doc["servers"]["issues"], mine, "a name the person uses is not taken");
-        assert_eq!(doc["servers"]["local"], mine);
-        assert_eq!(doc["servers"]["docs"]["url"], "https://d.example/mcp");
-        assert_eq!(recorded(&record), Some(vec!["docs".to_string()]));
-
-        write_connectors(&home, &[], &record).unwrap();
-        let doc = read(&mcp_path(&home));
-        assert_eq!(doc, json!({ "inputs": [{ "id": "x" }], "servers": { "issues": mine, "local": mine } }), "only the owned name goes");
-        assert_eq!(recorded(&record), None);
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn a_server_that_gains_a_client_id_or_is_unlisted_goes() {
-        let home = temp_home("mcp-change");
-        let record = home.join("connectors.json");
-        write_connectors(&home, &[remote("issues", "https://a.example/mcp", None), remote("docs", "https://d.example/mcp", None)], &record).unwrap();
-        write_connectors(&home, &[remote("issues", "https://a.example/mcp", Some("org-client"))], &record).unwrap();
-        assert_eq!(read(&mcp_path(&home)), json!({ "servers": {} }));
-        assert_eq!(recorded(&record), None);
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn nothing_wanted_and_nothing_owned_creates_nothing() {
-        let home = temp_home("mcp-none");
-        let record = home.join("connectors.json");
-        write_connectors(&home, &[remote("crm", "https://b.example/mcp", Some("org-client"))], &record).unwrap();
-        assert!(!mcp_path(&home).exists() && !record.exists());
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn an_mcp_file_that_does_not_parse_is_left_and_the_names_kept() {
-        let home = temp_home("mcp-bad");
-        let record = home.join("connectors.json");
-        write_connectors(&home, &[remote("issues", "https://a.example/mcp", None)], &record).unwrap();
-        let bad = "{\n  // VS Code allows comments\n  \"servers\": {}\n}\n";
-        fs::write(mcp_path(&home), bad).unwrap();
-        assert!(write_connectors(&home, &[], &record).is_err());
-        assert_eq!(fs::read_to_string(mcp_path(&home)).unwrap(), bad);
-        assert_eq!(recorded(&record), Some(vec!["issues".to_string()]), "kept for the next run");
-        fs::write(mcp_path(&home), r#"{ "servers": [] }"#).unwrap();
-        assert!(write_connectors(&home, &[], &record).is_err());
         let _ = fs::remove_dir_all(&home);
     }
 
