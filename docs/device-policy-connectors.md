@@ -54,8 +54,8 @@ unlocked one get the same Slack.
   server's `oauth` table takes a fixed `callback_port` and `callback_url` (the path must end
   in Codex's per-server callback id), so the org's own servers now go to Codex CLI and
   ChatGPT too (README, Connectors); Slack stays out of both until a Codex callback port is
-  agreed with the portal. Pi is out: MCP in Pi is an
-  extension a person installs, and the launcher installs nothing.
+  agreed with the portal. Pi 0.99.0 and later has MCP built
+  in, so the org's own servers go there too; Slack does not yet.
 - **The document section is the single source.** The launcher renders its two entries
   from it; the portal renders the two lock entries from the vendored copy. No URL, port,
   or tool name is typed anywhere else.
