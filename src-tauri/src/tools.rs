@@ -20,7 +20,7 @@ use crate::models::Target;
 pub(crate) mod command;
 mod connectors;
 mod dual;
-mod terminal;
+pub(crate) mod terminal;
 pub(crate) mod vscode;
 #[cfg(windows)]
 mod win;

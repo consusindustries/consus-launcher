@@ -18,6 +18,17 @@
 // In settings.json the launcher sets defaultProvider and defaultModel, and
 // only when the current default is not a Consus model this key still has,
 // so a model the user picked in Pi survives the next launch.
+//
+// extensions/consus-launcher.js, the guard, is the launcher's too. On exit Pi
+// prints a command that reopens the session, and since 1.7.0 that command
+// names this folder (--agent-dir), so a plain terminal opens the Consus setup
+// without the environment the launcher starts Pi with: another provider's key
+// there would list that provider's models beside Consus. Pi loads a folder's
+// extensions before it settles which providers have credentials, checks for
+// updates or fetches model lists (core/agent-session-services.ts, read at
+// v1.10.0, 2026-12-16, not run),
+// so the guard applies the launcher's scrub and switches to Pi's own process.
+// `pi --no-extensions` skips it: a safeguard, not a boundary.
 
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -40,6 +51,37 @@ fn models_path(home: &Path) -> PathBuf {
 
 fn settings_path(home: &Path) -> PathBuf {
     profile_dir(home).join("settings.json")
+}
+
+fn guard_path(home: &Path) -> PathBuf {
+    profile_dir(home).join("extensions").join("consus-launcher.js")
+}
+
+/// The guard's source: removes from Pi's process what the launcher's own
+/// start would have removed, and sets what it would have set.
+fn guard() -> String {
+    let pattern = json!(format!("^({})$", crate::tools::terminal::PI_SCRUB.pattern()));
+    let env = Value::Object(crate::policy::policy().pi_env().into_iter().map(|(k, v)| (k, json!(v))).collect());
+    format!(
+        "// Written by the Consus Launcher on every launch; changes here are lost.\n\
+         // Keeps this folder on Consus when Pi is started without the launcher.\n\
+         const remove = new RegExp({pattern}, process.platform === \"win32\" ? \"i\" : \"\");\n\
+         for (const name of Object.keys(process.env)) if (remove.test(name)) delete process.env[name];\n\
+         Object.assign(process.env, {env});\n\
+         export default function () {{}}\n"
+    )
+}
+
+fn write_guard(home: &Path) -> Result<(), String> {
+    let path = guard_path(home);
+    let tmp = path.with_extension("js.tmp");
+    fs::create_dir_all(profile_dir(home).join("extensions"))
+        .and_then(|_| fs::write(&tmp, guard()))
+        .and_then(|_| fs::rename(&tmp, &path))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("{}: {e}", path.display())
+        })
 }
 
 /// Writes a temp file and renames it over the target, so an interrupted
@@ -176,11 +218,12 @@ pub fn write_config(home: &Path, helper: &Path, models_json: &Value, t: &Target)
         sdoc.insert("defaultModel".into(), json!(default));
     }
 
+    write_guard(home)?;
     write_object(&mpath, mdoc)?;
     write_object(&spath, sdoc)
 }
 
-/// Removes the launcher's provider and a Consus default, and leaves
+/// Removes the launcher's provider, a Consus default and the guard, and leaves
 /// everything else, including the profile directory and its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
     let mpath = models_path(home);
@@ -204,7 +247,11 @@ pub fn remove_config(home: &Path) -> Result<(), String> {
             write_object(&spath, doc)?;
         }
     }
-    Ok(())
+    let gpath = guard_path(home);
+    match fs::remove_file(&gpath) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", gpath.display())),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +319,25 @@ mod tests {
     }
 
     #[test]
+    fn the_guard_carries_the_launchers_scrub_and_switches_and_goes_at_sign_out() {
+        let home = temp_home("guard");
+        fs::create_dir_all(profile_dir(&home).join("extensions")).unwrap();
+        let mine = profile_dir(&home).join("extensions/mine.js");
+        fs::write(&mine, "export default function () {}").unwrap();
+        write_config(&home, &helper(), &serde_json::from_str(MODELS).unwrap(), &Target::default()).unwrap();
+        let g = fs::read_to_string(guard_path(&home)).unwrap();
+        assert!(g.contains(&format!("\"^({})$\"", crate::tools::terminal::PI_SCRUB.pattern())), "{g}");
+        for (k, v) in crate::policy::policy().pi_env() {
+            assert!(g.contains(&format!("\"{k}\":\"{v}\"")), "{k}: {g}");
+        }
+        remove_config(&home).unwrap();
+        assert!(!guard_path(&home).exists());
+        assert!(mine.exists(), "the person's own extension stays");
+        remove_config(&home).unwrap();
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn an_unreadable_file_changes_nothing() {
         let home = temp_home("unreadable");
         fs::create_dir_all(profile_dir(&home)).unwrap();
@@ -279,7 +345,7 @@ mod tests {
         fs::write(settings_path(&home), bad).unwrap();
         assert!(write_config(&home, &helper(), &serde_json::from_str(MODELS).unwrap(), &Target::default()).is_err());
         assert_eq!(fs::read(settings_path(&home)).unwrap(), bad);
-        assert!(!models_path(&home).exists(), "models.json must not be written either");
+        assert!(!models_path(&home).exists() && !guard_path(&home).exists(), "nothing else is written either");
         let _ = fs::remove_dir_all(&home);
     }
 

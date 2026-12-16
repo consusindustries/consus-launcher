@@ -766,7 +766,7 @@ mod tests {
         assert!(env_on.is_empty() && sandbox_on.is_none());
         assert_eq!(deny_on, ["WebSearch"]);
         assert!(!p.codex_network_access(false) && p.codex_network_access(true));
-        assert_eq!(p.pi_env(), [("PI_SKIP_VERSION_CHECK".to_string(), "1".to_string()), ("PI_TELEMETRY".to_string(), "0".to_string())], "sorted by name");
+        assert_eq!(p.pi_env(), [("PI_RADIUS_GATEWAY".to_string(), "http://127.0.0.1:9".to_string()), ("PI_SKIP_VERSION_CHECK".to_string(), "1".to_string()), ("PI_TELEMETRY".to_string(), "0".to_string())], "sorted by name");
         let names = |id: &str| p.env_of(id).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
         assert_eq!(Value::Object(p.opencode_permission(false)), serde_json::json!({ "webfetch": "deny", "websearch": "deny" }));
         assert_eq!(Value::Object(p.opencode_permission(true)), serde_json::json!({ "websearch": "deny" }), "web search stays denied either way");

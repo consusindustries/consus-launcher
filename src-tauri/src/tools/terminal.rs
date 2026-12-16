@@ -30,8 +30,9 @@ pub(crate) struct Scrub {
 }
 
 impl Scrub {
-    /// The grep -E pattern the shell scrub uses.
-    fn pattern(&self) -> String {
+    /// The pattern the shell scrub gives grep -E, and Pi's guard (pi.rs) a
+    /// JavaScript RegExp: plain names, so both read it the same.
+    pub fn pattern(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if !self.prefixes.is_empty() {
             parts.push(format!("({})[A-Za-z0-9_]*", self.prefixes.join("|")));
@@ -54,10 +55,12 @@ pub(crate) const CLAUDE_SCRUB: Scrub = Scrub { prefixes: &["CLAUDE", "ANTHROPIC"
 pub(crate) const CODEX_SCRUB: Scrub = Scrub { prefixes: &["OPENAI", "CODEX"], suffixes: &[], exact: &[] };
 /// Every credential Pi would otherwise use to offer another provider's
 /// models next to Consus (its env-api-keys list: *_API_KEY, the cloud SDK
-/// variables, HF_TOKEN, COPILOT_GITHUB_TOKEN), and the user's own
+/// variables, HF_TOKEN, COPILOT_GITHUB_TOKEN), LLAMA_BASE_URL, which since Pi
+/// 1.9.0 is enough on its own to list that server's models, and the user's own
 /// CONSUS_API_KEY, which Pi does not need and the agent's shell should not see.
+/// Pi's own start applies it again (pi.rs, guard).
 pub(crate) const PI_SCRUB: Scrub = Scrub {
-    prefixes: &["CLAUDE", "ANTHROPIC", "AWS", "GOOGLE", "GCLOUD", "AZURE"],
+    prefixes: &["CLAUDE", "ANTHROPIC", "AWS", "GOOGLE", "GCLOUD", "AZURE", "LLAMA"],
     suffixes: &["_API_KEY"],
     exact: &["HF_TOKEN", "COPILOT_GITHUB_TOKEN"],
 };
@@ -338,7 +341,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             // pi is a Node script; the node it was installed with (nvm, the
             // installer's own) sits next to it. The policy document's PI_
             // switches turn off Pi's calls to pi.dev (install telemetry,
-            // update check). Not PI_OFFLINE: that also stops Pi fetching fd
+            // update check) and /bug's upload. Not PI_OFFLINE: that also stops Pi fetching fd
             // and ripgrep, and its find and grep tools fail without them.
             let bin = cli.parent().ok_or("Pi is not installed.")?;
             // Values are quoted like the paths beside them; the document's
@@ -498,7 +501,7 @@ mod tests {
         assert_eq!(CODEX_SCRUB.pattern(), "(OPENAI|CODEX)[A-Za-z0-9_]*");
         assert_eq!(
             PI_SCRUB.pattern(),
-            "(CLAUDE|ANTHROPIC|AWS|GOOGLE|GCLOUD|AZURE)[A-Za-z0-9_]*|[A-Za-z0-9_]*_API_KEY|HF_TOKEN|COPILOT_GITHUB_TOKEN"
+            "(CLAUDE|ANTHROPIC|AWS|GOOGLE|GCLOUD|AZURE|LLAMA)[A-Za-z0-9_]*|[A-Za-z0-9_]*_API_KEY|HF_TOKEN|COPILOT_GITHUB_TOKEN"
         );
         for (name, claude, codex, pi) in [
             ("CLAUDE_CONFIG_DIR", true, false, true),
@@ -508,6 +511,7 @@ mod tests {
             ("CONSUS_API_KEY", false, false, true),
             ("AWS_PROFILE", false, false, true),
             ("HF_TOKEN", false, false, true),
+            ("LLAMA_BASE_URL", false, false, true),
             ("PATH", false, false, false),
         ] {
             assert_eq!(CLAUDE_SCRUB.matches(name), claude, "{name} claude");
