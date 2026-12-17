@@ -44,7 +44,7 @@ pub fn select_models(models_json: &Value, t: &Target) -> Vec<Value> {
 
 /// Where Claude Desktop's gateway mode keeps its config. On Windows the app
 /// reads %LOCALAPPDATA%\Claude-3p itself (checked in the app's code, 2026-09-25).
-fn profile_dir(home: &Path) -> PathBuf {
+pub(crate) fn profile_dir(home: &Path) -> PathBuf {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -168,6 +168,19 @@ pub fn no_models(models: &Value, t: &Target) -> Option<String> {
 /// Adds (or refreshes) the launcher's own entry in the config library and
 /// makes it the applied one. Never edits or removes anyone else's entries.
 pub fn write_claude_desktop(home: &Path, helper: &Path, models: &Value, t: &Target) -> Result<(), String> {
+    write_entry(home, helper, models, t, false)
+}
+
+/// The same, for the Consus copy in dual mode (tools/dual.rs), whose
+/// `home` is its own. Two keys more, so the copy leaves the person's own
+/// Claude as it is: no auto-update (which would stage an update in a cache
+/// both share), and no claim on `claude://` links, which macOS gives to one
+/// app at a time. Neither is a preference the person's Claude reads.
+pub fn write_claude_desktop_copy(home: &Path, helper: &Path, models: &Value, t: &Target) -> Result<(), String> {
+    write_entry(home, helper, models, t, true)
+}
+
+fn write_entry(home: &Path, helper: &Path, models: &Value, t: &Target, copy: bool) -> Result<(), String> {
     let picked = select_models(models, t);
     if picked.is_empty() {
         return Err(no_models_message(t));
@@ -213,6 +226,10 @@ pub fn write_claude_desktop(home: &Path, helper: &Path, models: &Value, t: &Targ
         .collect();
     if !servers.is_empty() {
         entry.insert("managedMcpServers".into(), Value::Array(servers));
+    }
+    if copy {
+        entry.insert("disableAutoUpdates".into(), json!(true));
+        entry.insert("disableDeepLinkRegistration".into(), json!(true));
     }
     write_json(&lib.join(format!("{ENTRY_ID}.json")), &Value::Object(entry))?;
 
@@ -374,6 +391,30 @@ mod tests {
         assert_eq!(cd.slot_keys["inferenceGatewayBaseUrl"], "endpoint");
         assert_eq!(cd.slot_keys["inferenceCredentialHelper"], "helper");
         assert_eq!(cd.slot_keys["inferenceModels"], "models");
+    }
+
+    #[test]
+    fn the_copys_entry_is_the_same_plus_its_two_keys() {
+        let models = json!([{ "id": "consus/claude-sonnet-5:itar" }]);
+        let t = Target { connectors: vec![crate::models::slack("1234567.7654321")], ..Target::default() };
+        let read = |lib: &Path| -> Value { serde_json::from_str(&fs::read_to_string(lib.join(format!("{ENTRY_ID}.json"))).unwrap()).unwrap() };
+        let (home, lib) = library("copy-own", r#"{ "appliedId": null, "entries": [] }"#);
+        write_claude_desktop(&home, Path::new("/x/helper"), &models, &t).unwrap();
+        let own = read(&lib);
+        assert!(own.get("disableDeepLinkRegistration").is_none(), "the one-copy entry is as before");
+        let (copy_home, copy_lib) = library("copy-copy", r#"{ "appliedId": null, "entries": [] }"#);
+        write_claude_desktop_copy(&copy_home, Path::new("/x/helper"), &models, &t).unwrap();
+        let mut copy = read(&copy_lib);
+        assert_eq!(copy["disableDeepLinkRegistration"], true);
+        assert_eq!(copy["disableAutoUpdates"], true);
+        copy.as_object_mut().unwrap().remove("disableDeepLinkRegistration");
+        assert_eq!(copy, own, "otherwise the same entry, connectors included");
+        assert!(marker_path(&copy_home).exists() && created_path(&copy_home).exists());
+        remove_claude_desktop(&copy_home).unwrap();
+        assert!(!has_claude_desktop(&copy_home), "removed as the one copy's is");
+        for h in [home, copy_home] {
+            let _ = fs::remove_dir_all(h);
+        }
     }
 
     #[test]

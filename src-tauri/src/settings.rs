@@ -25,6 +25,11 @@
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
 //                    from the machine: off (default) or on
 //   UpdateNotice     (device management and this computer only)
+//   Mode             [mode] "dual": on macOS, Claude and ChatGPT open as
+//                    separate Consus copies beside the person's own
+//                    (tools/dual.rs); "locked" or anything else: the one
+//                    copy of each, as before. Exact values; a value that is
+//                    neither is not set (macOS only; Windows ignores it)
 //   (none)           [connectors] the MCP servers the org turned on, e.g.
 //                    [{ "kind": "slack", "client_id": "…" }], and the ones it
 //                    wrote itself ({ "kind": "custom", … }, custom.rs); the
@@ -83,6 +88,27 @@ pub struct Settings {
     /// Whether to tell the user a newer launcher exists. Off by default on a
     /// managed machine, where IT pushes updates.
     pub update_notice: bool,
+    pub mode: Mode,
+}
+
+/// How the desktop apps open (`Mode`, the document's `mode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The person's own Claude and ChatGPT are set up for Consus, as before.
+    #[default]
+    Locked,
+    /// Separate Consus copies run beside the person's own (tools/dual.rs).
+    Dual,
+}
+
+/// A Mode value, exactly as written. Anything else counts as not set, so
+/// it never changes what a launcher does today.
+fn mode_of(v: &Value) -> Option<Mode> {
+    match v.as_str()? {
+        "dual" => Some(Mode::Dual),
+        "locked" => Some(Mode::Locked),
+        _ => None,
+    }
 }
 
 impl Settings {
@@ -103,6 +129,8 @@ struct Raw {
     org_name: Option<Value>,
     update_notice: Option<Value>,
     web_access: Option<Value>,
+    /// Only a value mode_of reads; anything else is left out.
+    mode: Option<Value>,
     /// The document's only: the checked entries, as a list.
     connectors: Option<Value>,
     /// The document's only: the org's model order, checked.
@@ -257,6 +285,7 @@ fn parse(raw: Raw) -> Result<Settings, String> {
         tools,
         org_name: string(raw.org_name, "OrgName", true)?,
         update_notice: flag(raw.update_notice, "UpdateNotice")?.unwrap_or(!raw.managed),
+        mode: raw.mode.as_ref().and_then(mode_of).unwrap_or_default(),
     })
 }
 
@@ -317,17 +346,19 @@ fn read_from(sources: Vec<(PathBuf, bool)>) -> Result<Raw, (String, bool)> {
             }
             Err(e) => return Err((format!("{} could not be checked ({e}).", path.display()), is_managed)),
         }
-        let slots: [(&str, &mut Option<Value>); 6] = [
+        let slots: [(&str, &mut Option<Value>); 7] = [
             ("EndpointURL", &mut raw.endpoint),
             ("ComplianceLevel", &mut raw.level),
             ("Tools", &mut raw.tools),
             ("OrgName", &mut raw.org_name),
             ("UpdateNotice", &mut raw.update_notice),
             ("WebAccess", &mut raw.web_access),
+            ("Mode", &mut raw.mode),
         ];
         for (key, slot) in slots {
             if slot.is_none() {
-                if let Some(v) = plist_value(&path, key) {
+                // A Mode that is neither value is not set here.
+                if let Some(v) = plist_value(&path, key).filter(|v| key != "Mode" || mode_of(v).is_some()) {
                     *slot = Some(v);
                     raw.managed |= is_managed;
                 }
@@ -455,6 +486,7 @@ fn merge(mdm: &Raw, doc: &Raw, local: &Raw) -> (Raw, Sources) {
     let (web_access, s_web_access) = pick(|r| &r.web_access);
     let (connectors, s_connectors) = pick(|r| &r.connectors);
     let (models, s_models) = pick(|r| &r.models);
+    let (mode, _) = pick(|r| &r.mode);
     let raw = Raw {
         endpoint,
         level,
@@ -463,6 +495,7 @@ fn merge(mdm: &Raw, doc: &Raw, local: &Raw) -> (Raw, Sources) {
         web_access,
         connectors,
         models,
+        mode,
         update_notice: mdm.update_notice.clone().or_else(|| local.update_notice.clone()),
         managed: mdm.managed,
     };
@@ -493,6 +526,7 @@ struct Document {
     endpoint: Option<Value>,
     connectors: Option<Value>,
     models: Option<Value>,
+    mode: Option<Value>,
 }
 
 /// The document's values this launcher can use, ready for the merge, and
@@ -544,6 +578,10 @@ fn check_document(doc: &Document, fetched_from: &str, mdm: &Raw) -> (Raw, bool) 
     }
     if let Some(v) = &doc.connectors {
         raw.connectors = checked_connectors(v);
+    }
+    // Anything but the two values is not set, never a reason to update.
+    if let Some(v) = unset(&mdm.mode, &doc.mode) {
+        raw.mode = mode_of(&v).map(|_| v);
     }
     // The order only orders: one this launcher cannot read leaves each tool
     // its own, which loosens nothing, so it never hides the tools.
@@ -1512,6 +1550,49 @@ mod tests {
         assert_eq!(with(Some(json!(true))), Ok(true));
         assert_eq!(with(Some(json!("0x1"))), Ok(true), "a registry REG_DWORD");
         assert!(with(Some(json!("allowlist"))).is_err(), "an unknown value is an error, not off");
+    }
+
+    #[test]
+    fn mode_is_dual_only_when_it_says_exactly_dual() {
+        let mode = |doc: Option<Value>, mdm_mode: Option<Value>| {
+            let l = loaded(mdm(|r| r.mode = mdm_mode), Raw::default(), doc.map(|m| json!({ "mode": m, "tools": ["pi"] })), DEFAULT_ENDPOINT);
+            l.settings.map(|s| s.mode)
+        };
+        assert_eq!(mode(None, None), Ok(Mode::Locked), "absent: today's behavior");
+        assert_eq!(mode(Some(json!("dual")), None), Ok(Mode::Dual));
+        assert_eq!(mode(Some(json!("locked")), None), Ok(Mode::Locked));
+        for other in [json!("Dual"), json!("DUAL"), json!(" dual"), json!(""), json!(true), json!(1), json!({ "mode": "dual" }), Value::Null] {
+            assert_eq!(mode(Some(other.clone()), None), Ok(Mode::Locked), "{other}: not set, and never a reason to hide the tools");
+        }
+        assert_eq!(mode(Some(json!("dual")), Some(json!("locked"))), Ok(Mode::Locked), "device management wins");
+        assert_eq!(mode(Some(json!("locked")), Some(json!("dual"))), Ok(Mode::Dual));
+        let local = Raw { mode: Some(json!("dual")), ..Raw::default() };
+        let l = loaded(Raw::default(), local, Some(json!({ "tools": ["pi"] })), DEFAULT_ENDPOINT);
+        assert_eq!(l.settings.unwrap().mode, Mode::Dual, "this computer's, where the document says nothing");
+        let l = loaded(Raw::default(), Raw::default(), Some(json!({ "mode": "dual" })), DEFAULT_ENDPOINT);
+        assert_eq!(l.sources, Sources::default(), "mode alone changes no source or header");
+        assert_eq!(l.view().header, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mode_in_a_plist_is_read_only_when_valid() {
+        let dir = std::env::temp_dir().join(format!("consus-launcher-mode-plist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plist = |name: &str, mode: &str| {
+            let path = dir.join(name);
+            let body = format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Mode</key><string>{mode}</string></dict></plist>"#);
+            std::fs::write(&path, body).unwrap();
+            (path, true)
+        };
+        let read = |files: Vec<(PathBuf, bool)>| read_from(files).ok().unwrap().mode;
+        assert_eq!(read(vec![plist("a.plist", "dual")]), Some(json!("dual")));
+        assert_eq!(read(vec![plist("b.plist", "Dual")]), None, "not one of the two values: not set");
+        assert_eq!(read(vec![plist("c.plist", "Dual"), plist("d.plist", "locked")]), Some(json!("locked")), "the next source decides");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

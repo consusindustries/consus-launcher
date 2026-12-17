@@ -178,7 +178,7 @@ pub fn launch(app: AppHandle, models: &Value, target: &Target) -> Result<(), Str
 
     let mut child = command(&install.bin, &home, new.then_some(work.as_path())).spawn().map_err(|e| format!("VS Code: {e}"))?;
     let pid = child.id();
-    track_with(&app, Running { tool: Tool::VsCode, pid, terminal: None }, false, move || {
+    track_with(&app, Running { tool: Tool::VsCode, pid, terminal: None, copy: false }, false, move || {
         let _ = child.wait();
         pid
     });
