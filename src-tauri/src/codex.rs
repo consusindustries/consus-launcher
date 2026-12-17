@@ -202,11 +202,17 @@ const MCP_CREDENTIALS: [&str; 2] = [".credentials.json", "secrets/mcp_oauth.age"
 
 /// Deletes this profile's MCP_CREDENTIALS. The profile is the launcher's, so
 /// at sign out the files go whole when no `codex` can be asked to log out
-/// server by server. Never for ChatGPT, whose home is the person's own
-/// `~/.codex`.
+/// server by server. Never for ChatGPT set up in the person's own
+/// `~/.codex` (locked mode).
 pub fn delete_mcp_credentials(home: &Path) -> Result<(), String> {
+    delete_mcp_credentials_in(&profile_dir(home))
+}
+
+/// The same files in a Codex home that is wholly the launcher's: Codex
+/// CLI's profile, or the Consus copy of ChatGPT's (dual mode).
+pub fn delete_mcp_credentials_in(codex_home: &Path) -> Result<(), String> {
     let remove = |file: &str| {
-        let path = profile_dir(home).join(file);
+        let path = codex_home.join(file);
         match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
             _ => Ok(()),

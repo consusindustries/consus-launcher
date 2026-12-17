@@ -491,7 +491,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
-            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target);
+            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target, &helper_dir.join(super::CHATGPT_CATALOG));
             if let Err(miss) = catalog {
                 let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
@@ -501,7 +501,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             // no package identity"), and that start passes no environment:
             // the app gets the key from the helper instead.
             let pid = activate_package(&dir, "App")?;
-            track(&app, Running { tool: t, pid, terminal: None }, move || {
+            track(&app, Running { tool: t, pid, terminal: None, copy: false }, move || {
                 while alive(pid) {
                     thread::sleep(Duration::from_secs(2));
                 }
@@ -614,7 +614,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     }
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", name(t)))?;
     let pid = child.id();
-    track(&app, Running { tool: t, pid, terminal: None }, move || {
+    track(&app, Running { tool: t, pid, terminal: None, copy: false }, move || {
         let _ = child.wait();
         pid
     });

@@ -43,6 +43,11 @@ fn command_mode() -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(json) = helper_mode() {
+        // Run by a Consus copy of Claude or ChatGPT, under its own home.
+        #[cfg(target_os = "macos")]
+        if let Some(code) = keychain::from_moved_home() {
+            std::process::exit(code);
+        }
         std::process::exit(keychain::print_helper(json));
     }
     #[cfg(target_os = "macos")]

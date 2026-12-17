@@ -40,6 +40,9 @@ use crate::models::{self, Target};
 
 /// This tool's id in `Tools` and in connectors.json's record.
 pub const TOOL_ID: &str = "chatgpt-desktop";
+/// The record's name for the servers in the Consus copy's own config.toml
+/// (dual mode, tools/dual.rs), apart from those in the person's ~/.codex.
+pub const COPY_ID: &str = "chatgpt-desktop-copy";
 /// Its tile's key, under which launch_tool shows a connector notice.
 const TILE: &str = "chatgpt";
 const MCP_SERVERS: &str = "mcp_servers";
@@ -167,6 +170,43 @@ fn extra(catalog: Option<&Path>) -> Table {
         t.insert("model_catalog_json", value(c.display().to_string()));
     }
     t
+}
+
+/// The Consus copy's keys beyond the one copy's (dual mode). Its config.toml
+/// is the launcher's alone, in the copy's own CODEX_HOME:
+/// - `mcp_oauth_credentials_store = "file"`: connector tokens in that
+///   folder, not in the keychain item "Codex MCP Credentials", which the
+///   person's own ChatGPT would also read for a server of the same name
+///   and URL;
+/// - `[desktop] projectlessWorkspaceRoot`: chats with no project work in
+///   `work` (the app's own setting, which it saves in this file), not in
+///   ~/Documents/Codex, where the person's own ChatGPT works.
+fn copy_extra(catalog: Option<&Path>, work: &Path) -> Table {
+    let mut t = extra(catalog);
+    t.insert("mcp_oauth_credentials_store", value("file"));
+    let mut desktop = Table::new();
+    desktop.insert("projectlessWorkspaceRoot", value(work.display().to_string()));
+    t.insert("desktop", Item::Table(desktop));
+    t
+}
+
+/// write_config for the Consus copy: its own `home` (its CODEX_HOME is
+/// `home/.codex`), the copy's keys, and the org's servers recorded under
+/// COPY_ID.
+pub fn write_copy_config(home: &Path, models_json: &Value, t: &Target, catalog: Option<&Path>, helper: &Path, work: &Path) -> Result<(), String> {
+    let path = config_path(home);
+    write_config_at(&path, models_json, &copy_extra(catalog, work), t, Some(helper))?;
+    custom::launch_step(TILE, |record| write_connectors(&path, COPY_ID, &Remote::all(&t.custom), record));
+    Ok(())
+}
+
+/// remove_config for the Consus copy: its servers, then the launcher's
+/// keys, the copy's included. What the app itself saved stays.
+pub fn remove_copy_config(home: &Path, catalog: &Path, work: &Path) -> Result<(), String> {
+    let path = config_path(home);
+    let servers = custom::remove_step(|record| write_connectors(&path, COPY_ID, &[], record));
+    let settings = remove_config_at(&path, &copy_extra(Some(catalog), work));
+    servers.and(settings)
 }
 
 /// `catalog` is a catalog file the launcher wrote (see codex::catalog), or
@@ -526,6 +566,44 @@ followUpQueueMode = "steer"
     fn sign_out(path: &Path, record: &Path) -> Result<(), String> {
         let servers = write_connectors(path, TOOL_ID, &[], record);
         servers.and(remove_config_at(path, &extra(None)))
+    }
+
+    #[test]
+    fn the_copys_config_keeps_tokens_and_work_in_its_own_folders() {
+        let home = temp_home("copy");
+        let record = record_at(&home);
+        let path = config_path(&home);
+        let (catalog, work) = (home.join("chatgpt-models.json"), Path::new("/Users/x/Consus/ChatGPT"));
+        let t = with_servers(vec![server("issues", json!({ "type": "http", "url": "https://mcp.example.com/mcp" }))]);
+        write_config_at(&path, &serde_json::from_str(MODELS).unwrap(), &copy_extra(Some(&catalog), work), &t, Some(helper())).unwrap();
+        write_connectors(&path, COPY_ID, &Remote::all(&t.custom), &record).unwrap();
+        let doc: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(doc["mcp_oauth_credentials_store"].as_str(), Some("file"));
+        assert_eq!(doc["desktop"]["projectlessWorkspaceRoot"].as_str(), Some("/Users/x/Consus/ChatGPT"));
+        assert_eq!(doc["model_catalog_json"].as_str(), catalog.to_str());
+        assert_eq!(doc["model_providers"]["consus"]["auth"]["command"].as_str(), helper().to_str());
+        assert_eq!(doc["mcp_servers"]["issues"]["url"].as_str(), Some("https://mcp.example.com/mcp"));
+        let r = custom::Record::load(&record);
+        assert_eq!(r.tools[COPY_ID], ["issues"]);
+        assert!(!r.tools.contains_key(TOOL_ID), "the person's ~/.codex owns nothing new");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(out_of_tables(&text).contains("mcp_oauth_credentials_store"), "a top-level key above the first table");
+
+        // The app saves its own desktop settings beside the launcher's.
+        let mut doc = doc;
+        doc["desktop"]["followUpQueueMode"] = value("steer");
+        fs::write(&path, doc.to_string()).unwrap();
+        let servers = write_connectors(&path, COPY_ID, &[], &record);
+        servers.and(remove_config_at(&path, &copy_extra(Some(&catalog), work))).unwrap();
+        let left: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(left.to_string().trim_start(), "[desktop]\nfollowUpQueueMode = \"steer\"\n", "only what the app saved stays");
+        assert!(!custom::Record::load(&record).tools.contains_key(COPY_ID));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The part of a config.toml above its first table.
+    fn out_of_tables(text: &str) -> &str {
+        text.split("\n[").next().unwrap()
     }
 
     #[test]

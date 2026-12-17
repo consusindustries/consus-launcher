@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
@@ -19,6 +19,7 @@ use crate::models::Target;
 #[cfg(target_os = "macos")]
 pub(crate) mod command;
 mod connectors;
+mod dual;
 mod terminal;
 pub(crate) mod vscode;
 #[cfg(windows)]
@@ -220,6 +221,9 @@ pub struct Running {
     pub tool: Tool,
     pub pid: u32,
     pub terminal: Option<(i64, String)>,
+    /// A Consus copy of Claude or ChatGPT (dual mode, tools/dual.rs), which
+    /// is closed by its pid alone: its bundle id is the person's own app's.
+    pub copy: bool,
 }
 
 pub struct Children(pub Mutex<Vec<Running>>);
@@ -330,9 +334,10 @@ enum CatalogMiss {
 }
 
 /// The ChatGPT app's model catalog, built like Codex CLI's from the Codex
-/// engine that comes with the app, into the launcher's own folder. Without
-/// it the app lists OpenAI's own models, which the gateway refuses.
-fn chatgpt_catalog(app: &AppHandle, engine: Option<&Path>, models: &Value, target: &Target) -> Result<PathBuf, CatalogMiss> {
+/// engine that comes with the app, at `path`: in the launcher's own folder,
+/// or the Consus copy's home. Without it the app lists OpenAI's own models,
+/// which the gateway refuses.
+fn chatgpt_catalog(app: &AppHandle, engine: Option<&Path>, models: &Value, target: &Target, path: &Path) -> Result<PathBuf, CatalogMiss> {
     let engine = engine.ok_or(CatalogMiss::NoEngine)?;
     let dir = app.path().app_config_dir().map_err(|_| CatalogMiss::NotSaved)?;
     // An empty home of its own, so the listing never reads the user's ~/.codex.
@@ -352,10 +357,9 @@ fn chatgpt_catalog(app: &AppHandle, engine: Option<&Path>, models: &Value, targe
     if list.is_empty() {
         return Err(CatalogMiss::NoMatch);
     }
-    let path = dir.join(CHATGPT_CATALOG);
     let text = serde_json::to_string_pretty(&json!({ "models": list })).map_err(|_| CatalogMiss::NotSaved)?;
-    fs::write(&path, text + "\n").map_err(|_| CatalogMiss::NotSaved)?;
-    Ok(path)
+    fs::write(path, text + "\n").map_err(|_| CatalogMiss::NotSaved)?;
+    Ok(path.to_path_buf())
 }
 
 const CHATGPT_CATALOG: &str = "chatgpt-models.json";
@@ -663,7 +667,14 @@ pub async fn detect_tools(app: AppHandle, models: Option<Value>) -> HashMap<Stri
                 let dir = app_path(&app, &s);
                 let icon = dir.as_deref().and_then(|d| app_icon(&app, t, d));
                 let installed = dir.is_some();
-                ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: None }
+                if settings.as_ref().is_some_and(dual) {
+                    // IT's settings for the app reach every copy of it: the
+                    // tile is greyed with the reason, and opens nothing.
+                    let locked = installed && dual::machine_lock(t);
+                    ToolStatus { allowed, managed: locked, installed, icon, no_models: locked.then(|| dual::locked_here(t)) }
+                } else {
+                    ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: None }
+                }
             } else {
                 let installed = terminal_cli(&app, t).is_some();
                 // Pi, OpenCode, Cline and Factory have logos of their own and the ChatGPT app
@@ -939,13 +950,16 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
         Tool::Desktop => {
             let helper = helper_path(&app.path().app_config_dir().map_err(|e| e.to_string())?, HELPER_NAME);
             config::write_helper(&helper)?;
+            forget_shared_clear(&app, t);
             config::write_claude_desktop(&home, &helper, models, target)?;
         }
         Tool::ChatGpt => {
             let k = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
-            let helper = helper_path(&app.path().app_config_dir().map_err(|e| e.to_string())?, CODEX_HELPER_NAME);
+            let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+            let helper = helper_path(&dir, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
-            let catalog = chatgpt_catalog(&app, bundled_codex(&bundle_dir).as_deref(), models, target);
+            forget_shared_clear(&app, t);
+            let catalog = chatgpt_catalog(&app, bundled_codex(&bundle_dir).as_deref(), models, target, &dir.join(CHATGPT_CATALOG));
             if let Err(miss) = catalog {
                 let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
@@ -973,14 +987,244 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     let (pid, started) = (child.id(), Instant::now());
     let handle = app.clone();
-    track(&app, Running { tool: t, pid, terminal: None }, move || {
+    track(&app, Running { tool: t, pid, terminal: None, copy: false }, move || {
         if let Err(e) = place_window(t, &s, &rect) {
             notice(&handle, t, &e);
         }
         let _ = child.wait();
-        follow_handoff(&handle, t, s.process, before, pid, started)
+        follow_handoff(&handle, t, &|| running_pids(s.process), before, pid, started)
     });
     Ok(())
+}
+
+/// Whether the desktop apps open as Consus copies (dual mode): macOS only;
+/// on Windows the mode changes nothing.
+fn dual(s: &settings::Settings) -> bool {
+    cfg!(target_os = "macos") && s.mode == settings::Mode::Dual
+}
+
+/// One Consus copy made at a time, so two quick clicks never clone twice.
+static COPYING: Mutex<()> = Mutex::new(());
+
+fn copies_of(app: &AppHandle, t: Tool) -> Option<dual::Copies> {
+    dual::Copies::of(&app.path().app_config_dir().ok()?, t)
+}
+
+/// Where chats with no project of the Consus ChatGPT work: beside the
+/// terminal tools' ~/Consus, never the ~/Documents/Codex of the person's own.
+fn copy_work_dir(person: &Path) -> PathBuf {
+    claude_code::work_dir(person).join("ChatGPT")
+}
+
+/// Dual mode: opens the Consus copy of Claude or ChatGPT (tools/dual.rs)
+/// beside the person's own app, which nothing here finds, quits, places,
+/// counts, or writes to. Without the installed app, as in locked mode: not
+/// installed.
+fn launch_copy(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, target: &Target) -> Result<(), String> {
+    let installed = app_path(&app, &s).ok_or_else(|| format!("{} is not installed.", name(t)))?;
+    // Already open: brought back into the glass, nothing else touched.
+    if let Some(pid) = ours(&app, t).into_iter().filter(|r| r.copy).map(|r| r.pid).find(|p| alive(*p)) {
+        let handle = app.clone();
+        thread::spawn(move || {
+            if let Err(e) = place_copy(t, &|| vec![pid], &rect) {
+                notice(&handle, t, &e);
+            }
+        });
+        return Ok(());
+    }
+    if dual::machine_lock(t) {
+        return Err(dual::locked_here(t));
+    }
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let person = app.path().home_dir().map_err(|e| e.to_string())?;
+    let copies = dual::Copies::of(&dir, t).ok_or_else(|| format!("{} is not a desktop app.", name(t)))?;
+    leave_shared(&app, t, &person);
+    let bundle = {
+        let _one = COPYING.lock().unwrap_or_else(PoisonError::into_inner);
+        copies.prepare(&installed)?
+    };
+    dual::ready_home(&copies.home, &person)?;
+    // A copy the launcher does not track (still running after an earlier
+    // launcher run ended) is closed first: its settings are about to change,
+    // and two copies must not share one home.
+    let strays = copies.main_pids(&dual::processes());
+    if !strays.is_empty() && !dual::quit(&strays) {
+        return Err(format!("The Consus copy of {} is still running. Close it and try again.", name(t)));
+    }
+
+    let mut cmd = copies.command(&bundle);
+    match t {
+        Tool::Desktop => {
+            let helper = helper_path(&dir, HELPER_NAME);
+            config::write_helper(&helper)?;
+            config::write_claude_desktop_copy(&copies.home, &helper, models, target)?;
+        }
+        Tool::ChatGpt => {
+            let k = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            let helper = helper_path(&dir, CODEX_HELPER_NAME);
+            config::write_helper(&helper)?;
+            let work = copy_work_dir(&person);
+            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            let catalog = chatgpt_catalog(&app, bundled_codex(&bundle).as_deref(), models, target, &copies.home.join(CHATGPT_CATALOG));
+            if let Err(miss) = catalog {
+                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
+            }
+            chatgpt::write_copy_config(&copies.home, models, target, catalog.ok().as_deref(), &helper, &work)?;
+            cmd.env("CONSUS_API_KEY", k);
+        }
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
+    }
+
+    let exe = copies.exe(&bundle);
+    let before = dual::pids_at(&dual::processes(), &exe);
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+    let (pid, started) = (child.id(), Instant::now());
+    let handle = app.clone();
+    track(&app, Running { tool: t, pid, terminal: None, copy: true }, move || {
+        // By the copy's own program: ChatGPT's second process runs it too.
+        let at = || dual::pids_at(&dual::processes(), &exe);
+        if let Err(e) = place_copy(t, &at, &rect) {
+            notice(&handle, t, &e);
+        }
+        let _ = child.wait();
+        follow_handoff(&handle, t, &at, before, pid, started)
+    });
+    // Versions of the copy nothing runs from any more.
+    thread::spawn(move || copies.prune(bundle.parent().unwrap_or(&bundle)));
+    Ok(())
+}
+
+/// place_window for a Consus copy: its process by pid, never by name or
+/// bundle id, which would also find the person's own app, and brought to
+/// the front by that pid. `pids` is asked each round, as ChatGPT hands off
+/// to a second process while it starts.
+fn place_copy(t: Tool, pids: &dyn Fn() -> Vec<u32>, rect: &Rect) -> Result<(), String> {
+    let (x, y, w, h) = (rect.x.round(), rect.y.round(), rect.w.round(), rect.h.round());
+    let process = |pid: u32| format!("first process whose unix id is {pid}");
+    let mut seen = None;
+    'wait: for _ in 0..60 {
+        for pid in pids() {
+            match osascript(&format!("tell application \"System Events\" to (exists window 1 of ({}))", process(pid))) {
+                Ok(v) if v == "true" => {
+                    seen = Some(pid);
+                    break 'wait;
+                }
+                Err(e) if e.contains("assistive access") => return Err(e),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    let pid = seen.ok_or_else(|| format!("{} did not open a window in time.", name(t)))?;
+    osascript(&format!(
+        "tell application \"System Events\" to tell ({})\n\
+           set position of window 1 to {{{x}, {y}}}\n\
+           set size of window 1 to {{{w}, {h}}}\n\
+           set frontmost to true\n\
+         end tell",
+        process(pid)
+    ))
+    .map(|_| ())
+}
+
+/// Dual mode: what an earlier launcher wrote to the person's own Claude or
+/// ChatGPT (the one-copy settings, the org's servers and their tokens) goes,
+/// and nothing of the person's. Once nothing of the launcher's is left
+/// there, a note in the launcher's folder says so, and the person's app is
+/// not looked at again until a launch in locked mode writes there anew. The
+/// person's app writes its settings back as it quits, so while it runs (a
+/// process of the installed app's own program, found by that path) the
+/// removal waits for the next start. Best effort.
+fn leave_shared(app: &AppHandle, t: Tool, home: &Path) {
+    let (Some(c), Some(s)) = (copies_of(app, t), app_spec(t)) else {
+        return;
+    };
+    let clear = c.shared_clear();
+    if clear.exists() {
+        return;
+    }
+    let left = match t {
+        Tool::Desktop => config::has_claude_desktop(home),
+        _ => chatgpt::has_config(home) || chatgpt::has_servers(),
+    };
+    if left {
+        let open = app_path(app, &s).is_some_and(|b| !dual::pids_at(&dual::processes(), &b.join("Contents/MacOS").join(s.exec)).is_empty());
+        let catalog = app.path().app_config_dir().map(|d| d.join(CHATGPT_CATALOG)).unwrap_or_default();
+        if open {
+            return;
+        }
+        codex_logout(app, home, t);
+        if remove_config(home, &catalog, t).is_err() {
+            return;
+        }
+    }
+    if let Some(dir) = clear.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(&clear, "");
+}
+
+/// A launch in locked mode writes to the person's own app again, so dual
+/// mode looks there again (leave_shared).
+fn forget_shared_clear(app: &AppHandle, t: Tool) {
+    if let Some(c) = copies_of(app, t) {
+        let _ = fs::remove_file(c.shared_clear());
+    }
+}
+
+/// The Consus copy's side of a tool, once its app is closed: the settings
+/// that reach Consus and the org's connectors go from its home, with the
+/// connector tokens it kept there, and so do the app copies, unless a
+/// helper of one still runs (the next start tries again). Its chats and
+/// files stay, as the terminal tools' profiles keep theirs.
+fn retire_copy(app: &AppHandle, t: Tool, c: &dual::Copies) -> Result<(), String> {
+    let settings = match t {
+        Tool::Desktop => config::remove_claude_desktop(&c.home),
+        _ => {
+            let catalog = c.home.join(CHATGPT_CATALOG);
+            let work = app.path().home_dir().map(|h| copy_work_dir(&h)).unwrap_or_default();
+            let removed = chatgpt::remove_copy_config(&c.home, &catalog, &work);
+            let _ = fs::remove_file(&catalog);
+            removed.and(codex::delete_mcp_credentials_in(&c.codex_home()))
+        }
+    };
+    if !c.running(&dual::processes()) {
+        let _ = fs::remove_dir_all(&c.versions);
+    }
+    settings
+}
+
+/// At sign out, whatever the mode: the Consus copy, if it runs, is closed
+/// by its pid, then its side is retired. Nothing when there never was one.
+fn sign_out_copy(app: &AppHandle, t: Tool) -> Result<(), String> {
+    let Some(c) = copies_of(app, t).filter(|c| c.versions.exists() || c.home.exists()) else {
+        return Ok(());
+    };
+    let pids = c.main_pids(&dual::processes());
+    if !pids.is_empty() && !dual::quit(&pids) {
+        return Err(format!("The Consus copy of {} is still running. Close it and try again.", name(t)));
+    }
+    retire_copy(app, t, &c)
+}
+
+/// The Consus copies as the settings now say, at each start and each new
+/// read of the settings: in dual mode an earlier launcher's settings leave
+/// the person's own apps (leave_shared); a copy no longer wanted (locked
+/// mode, or its tool turned off) is retired once nothing runs from it.
+fn settle_copies(app: &AppHandle, s: &settings::Settings, home: &Path) {
+    for t in [Tool::Desktop, Tool::ChatGpt] {
+        if dual(s) {
+            leave_shared(app, t, home);
+        }
+        if dual(s) && s.allows(key(t)) {
+            continue;
+        }
+        if let Some(c) = copies_of(app, t).filter(|c| c.versions.exists() || c.home.exists()) {
+            if !c.running(&dual::processes()) {
+                let _ = retire_copy(app, t, &c);
+            }
+        }
+    }
 }
 
 /// Only an exit this soon after the start can be a handoff; a later one is
@@ -991,19 +1235,20 @@ const HANDOFF_WAIT: Duration = Duration::from_secs(4);
 
 /// ChatGPT (26.930) hands off on every start: the process the launcher
 /// started exits after a few seconds and a second one carries on. When the
-/// started process exits that early, a process of the same name that was
-/// not running before takes its place in Children and is watched until it
-/// exits; this returns the pid the entry ended with. Safe because the
-/// launcher quit every instance before starting this one, and these apps
-/// run one instance at a time.
-fn follow_handoff(app: &AppHandle, t: Tool, process: &str, mut seen: Vec<u32>, pid: u32, started: Instant) -> u32 {
+/// started process exits that early, a process `now` lists that was not
+/// running before takes its place in Children and is watched until it
+/// exits; this returns the pid the entry ended with. `now` lists the app's
+/// processes by name in locked mode, which is safe because the launcher
+/// quit every instance before starting this one, and these apps run one
+/// instance at a time; for a Consus copy, by the copy's own program.
+fn follow_handoff(app: &AppHandle, t: Tool, now: &dyn Fn() -> Vec<u32>, mut seen: Vec<u32>, pid: u32, started: Instant) -> u32 {
     if started.elapsed() > HANDOFF_WINDOW {
         return pid;
     }
     seen.push(pid);
     let exited = Instant::now();
     let next = loop {
-        if let Some(n) = successor(&seen, &running_pids(process)) {
+        if let Some(n) = successor(&seen, &now()) {
             break n;
         }
         if exited.elapsed() >= HANDOFF_WAIT {
@@ -1111,7 +1356,7 @@ fn launch_terminal(app: AppHandle, t: Tool, rect: Rect, models: &Value, target: 
     }
 
     let watched = tty.clone();
-    track(&app, Running { tool: t, pid: 0, terminal: Some((window, tty)) }, move || {
+    track(&app, Running { tool: t, pid: 0, terminal: Some((window, tty)), copy: false }, move || {
         // The script exec'd the tool, so the tty empties when it exits.
         thread::sleep(Duration::from_secs(2));
         while tty_busy(&watched) {
@@ -1146,6 +1391,7 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
         return launched;
     }
     let launched = match app_spec(t) {
+        Some(s) if dual(&settings) => launch_copy(app.clone(), t, s, rect, &models, &settings.target),
         Some(s) => launch_app(app.clone(), t, s, rect, &models, &settings.target),
         None => launch_terminal(app.clone(), t, rect, &models, &settings.target, None),
     };
@@ -1379,9 +1625,18 @@ pub async fn connector_notices(set_up: Vec<String>) -> Vec<Value> {
 #[tauri::command]
 pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
     let (home, catalog) = removal_paths(&app)?;
+    let dual_mode = settings::current().is_ok_and(|s| dual(&s));
     TOOLS
         .into_iter()
         .map(|t| {
+            // The Consus copies, by their pids only, whatever the mode.
+            let copy = sign_out_copy(&app, t);
+            // In dual mode the person's own Claude and ChatGPT are not the
+            // launcher's to close; only an earlier launcher's settings leave.
+            if dual_mode && app_spec(t).is_some() {
+                leave_shared(&app, t, &home);
+                return copy;
+            }
             // Claude Desktop and ChatGPT write their config back when they
             // quit, which would undo the removal, so one holding the
             // launcher's settings is closed first, as a launch does. One
@@ -1397,7 +1652,7 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
                 Ok(())
             };
             codex_logout(&app, &home, t);
-            remove_config(&home, &catalog, t).and(closed)
+            remove_config(&home, &catalog, t).and(closed).and(copy)
         })
         // Last, after every tool's removal has read the owned names it needs
         // from the record: `once_with`, since an array would run it first.
@@ -1443,8 +1698,9 @@ pub fn remove_turned_off(app: &AppHandle) {
     };
     for t in turned_off(&s) {
         // A running app writes its config back when it quits; the next
-        // start tries again.
-        if !app_running(t) {
+        // start tries again. In dual mode the person's own Claude and
+        // ChatGPT are settle_copies' (below), never counted here.
+        if !(dual(&s) && app_spec(t).is_some()) && !app_running(t) {
             codex_logout(app, &home, t);
             let _ = remove_config(&home, &catalog, t);
         }
@@ -1452,6 +1708,7 @@ pub fn remove_turned_off(app: &AppHandle) {
             let _ = remove_claude_connectors(app, &home);
         }
     }
+    settle_copies(app, &s, &home);
 }
 
 /// Whether Claude Desktop or ChatGPT is open. The command-line tools read
@@ -1523,11 +1780,15 @@ pub fn terminate_children(app: &AppHandle) {
         return;
     }
     for t in TOOLS {
-        if apps.iter().any(|r| r.tool == t) {
+        if apps.iter().any(|r| r.tool == t && !r.copy) {
             if let Some(s) = app_spec(t) {
                 ask_to_quit(s.bundle);
             }
         }
+    }
+    // A Consus copy by its pid alone: its bundle id is the person's own app's.
+    for r in apps.iter().filter(|r| r.copy) {
+        let _ = Command::new("kill").args(["-TERM", &r.pid.to_string()]).status();
     }
     for _ in 0..15 {
         if !apps.iter().any(|r| alive(r.pid)) {
@@ -1632,6 +1893,7 @@ mod tests {
             tools: tools.map(|t| t.into_iter().map(String::from).collect()),
             org_name: None,
             update_notice: false,
+            mode: settings::Mode::Locked,
         }
     }
 
