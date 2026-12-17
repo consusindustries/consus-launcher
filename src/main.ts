@@ -265,8 +265,9 @@ function setConnected(on: boolean): void {
     showPickATool();
     $("whoNote").textContent = signedInNote();
     renderKeys();
-    void Promise.allSettled([refreshTools(), syncPolicy(true)]).then(showConnectorNotices);
+    void Promise.allSettled([refreshTools(), syncPolicy(true)]).then(showConnectorNotices).then(refreshCommandNote);
   } else {
+    $("commandNote").hidden = true;
     notices.clear();
     ($("keyIn") as HTMLInputElement).value = "";
     $("keyErr").textContent = "";
@@ -589,6 +590,84 @@ async function refreshTools(): Promise<void> {
       sb.textContent = NOT_INSTALLED[key];
     }
   }
+  showNewWindow();
+}
+
+// The second action on the Claude Code and Codex tiles (macOS, where the
+// `consus` command is): another window, in a folder the person picks.
+function newWindowButton(key: Tool): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>(`.newwin[data-new="${key}"]`);
+}
+
+function showNewWindow(): void {
+  for (const key of ["code", "codex"] as Tool[]) {
+    const b = toolTile(key);
+    const nw = newWindowButton(key);
+    if (!nw) continue;
+    nw.hidden = !commandShown || b.style.display === "none" || !!b.dataset.missing || b.classList.contains("nomodels");
+  }
+}
+
+async function launchInFolder(key: Tool): Promise<void> {
+  const b = toolTile(key);
+  const nw = newWindowButton(key)!;
+  const sb = b.querySelector<HTMLElement>("[data-sb]")!;
+  nw.disabled = true;
+  notices.delete(key);
+  sb.textContent = sb.dataset.d ?? "";
+  try {
+    // False: the person closed the folder dialog; nothing opened.
+    const opened = await invoke<boolean>("launch_tool_in_folder", { tool: key, rect: await glassRect(), models: currentModels ?? [] });
+    if (opened) {
+      running.add(key);
+      activateTile(b, key);
+      $("vscodeSteps").hidden = true;
+    }
+  } catch (err) {
+    sb.textContent = String(err);
+  } finally {
+    nw.disabled = false;
+  }
+}
+
+type CommandStatus =
+  | { state: "ready" }
+  | { state: "not_on_path"; line: string; file: string | null }
+  | { state: "taken"; path: string }
+  | { state: "failed"; message: string };
+
+// Whether this is a Mac with the `consus` command: the Rust side says null
+// elsewhere.
+let commandShown = false;
+
+// The note under the tiles about the `consus` command: how to use it, or the
+// one line that puts it on PATH, shown and never written for the person.
+async function refreshCommandNote(): Promise<void> {
+  const st = await invoke<CommandStatus | null>("consus_command_status").catch(() => null);
+  commandShown = st !== null;
+  showNewWindow();
+  const note = $("commandNote");
+  const terminalTools = (["code", "codex"] as Tool[]).filter((k) => toolTile(k).style.display !== "none");
+  if (!st || terminalTools.length === 0 || !K.def) {
+    note.hidden = true;
+    return;
+  }
+  const cmds = terminalTools.map((k) => (k === "code" ? "consus claude" : "consus codex")).join(" or ");
+  note.replaceChildren();
+  if (st.state === "ready") {
+    note.textContent = `In any terminal, ${cmds} starts it in that folder, set up like the tile.`;
+  } else if (st.state === "not_on_path") {
+    const where = st.file ? `add this line to ${st.file}, then open a new terminal` : "run this once, then open a new terminal";
+    note.textContent = `To start ${cmds} from any terminal, ${where}:`;
+    const code = document.createElement("code");
+    code.textContent = st.line;
+    note.appendChild(code);
+  } else if (st.state === "taken") {
+    note.textContent = `The consus command is not set up: ${st.path} is another program, and the launcher leaves it alone.`;
+  } else {
+    note.textContent = st.message;
+  }
+  note.hidden = false;
 }
 
 function showNotice(key: Tool, message: string): void {
@@ -679,6 +758,12 @@ function wireVsCodeSteps(): void {
 }
 
 function wireTools(): void {
+  document.querySelectorAll<HTMLButtonElement>(".newwin").forEach((nw) => {
+    nw.addEventListener("click", () => {
+      const a = nw.dataset.new ?? "";
+      if (isTool(a)) void launchInFolder(a);
+    });
+  });
   document.querySelectorAll<HTMLButtonElement>(".tool").forEach((b) => {
     b.addEventListener("click", () => {
       const a = b.dataset.app ?? "";
@@ -790,7 +875,7 @@ function init(): void {
   });
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
     if (!focused || !K.def) return;
-    void Promise.allSettled([refreshTools(), syncPolicy(false)]).then(showConnectorNotices);
+    void Promise.allSettled([refreshTools(), syncPolicy(false)]).then(showConnectorNotices).then(refreshCommandNote);
   });
   void checkUpdate();
   setInterval(() => void checkUpdate(), 12 * 60 * 60 * 1000);
