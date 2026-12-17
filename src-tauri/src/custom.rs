@@ -325,6 +325,12 @@ pub struct Record {
     /// about.
     #[serde(default)]
     pub seen: BTreeMap<String, String>,
+    /// For each tool beyond the two Claude apps, keyed by its id in `Tools`
+    /// ("opencode", "codex-cli", …): the server names the launcher wrote into
+    /// that tool's own file. Only these are ever removed from it, so a server
+    /// a person added themself, under any other name, is never touched.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, Vec<String>>,
 }
 
 const RECORD_FILE: &str = "connectors.json";
@@ -357,6 +363,9 @@ impl Record {
             Err(_) => Record::default(),
         };
         r.claude_code.retain(|n, _| valid_name(n));
+        for names in r.tools.values_mut() {
+            names.retain(|n| valid_name(n));
+        }
         r
     }
 
@@ -369,6 +378,37 @@ impl Record {
 /// record; each change is a load, an edit and a save under this lock, so
 /// neither saves over the other's.
 static RECORD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Each tool's connector step at launch, the same in every tool
+/// (decision:launcher-connector-writers-uniform). `write` is the tool's own
+/// `write_connectors` with the record path. With no record (before startup
+/// set it) nothing is written. A failure never stops the launch: the tool
+/// opens without the change, and the message waits here until launch_tool
+/// shows it on the tool's tile (`take_notice`).
+pub fn launch_step(tool: &str, write: impl FnOnce(&Path) -> Result<(), String>) {
+    let Some(record) = record_path() else {
+        return;
+    };
+    if let Err(e) = write(record) {
+        eprintln!("{tool} connectors: {e}");
+        NOTICES.lock().unwrap_or_else(PoisonError::into_inner).insert(tool.to_string(), format!("Your organization's connectors could not be set up this time: {e}"));
+    }
+}
+
+/// The message a failed connector step left for `tool`, once.
+pub fn take_notice(tool: &str) -> Option<String> {
+    NOTICES.lock().unwrap_or_else(PoisonError::into_inner).remove(tool)
+}
+
+/// Each tool's connector step at removal (sign out, or the tool turned
+/// off): the same `write_connectors` with nothing wanted. Errors are
+/// returned, so the names stay recorded and the next run tries again.
+pub fn remove_step(write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    record_path().map_or(Ok(()), write)
+}
+
+static NOTICES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
 
 /// Loads the record at `path`, lets `f` change it, and saves it if it
 /// changed, under the record's lock.
@@ -387,9 +427,18 @@ pub fn update<T>(path: &Path, f: impl FnOnce(&mut Record) -> T) -> Result<T, Str
 /// the record goes when Claude Code holds none of them. When it may (Claude
 /// Code missing, its state file busy), the names stay so the next run still
 /// removes them, and what the person was told goes with the sign out.
+///
+/// The record also stays while another tool still lists names (`tools`):
+/// each tool's removal clears its own entry once its file no longer holds
+/// them, so one that failed still removes them at the next run.
 pub fn sign_out(path: &Path, removed: bool) -> Result<(), String> {
-    if !removed {
-        return update(path, |r| r.seen.clear());
+    if !removed || Record::load(path).tools.values().any(|n| !n.is_empty()) {
+        return update(path, |r| {
+            r.seen.clear();
+            if removed {
+                r.claude_code.clear();
+            }
+        });
     }
     let _held = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     match fs::remove_file(path) {
@@ -477,6 +526,64 @@ fn canonical(v: &Value, out: &mut String) {
     }
 }
 
+/// A remote server as every tool beyond the two Claude apps takes it: the
+/// one form the per-tool writers render from (decision:launcher-connectors-
+/// every-tool: each server the org turned on goes to every tool that can take
+/// it). Taken from the Claude Code blob, which always has a URL and a
+/// strict name; a server with only a Claude Desktop blob goes too when that
+/// blob names a URL and the name is a strict one. Claude Desktop's own
+/// servers (`server`, no URL) exist only in Claude Desktop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    pub url: String,
+    /// The org's OAuth client ID, when the server takes a pre-set one.
+    pub client_id: Option<String>,
+    /// The fixed callback port that client ID was registered with.
+    pub callback_port: Option<u16>,
+}
+
+impl Remote {
+    pub fn of(s: &CustomServer) -> Option<Remote> {
+        if !valid_name(&s.name) {
+            return None;
+        }
+        let blob = s.claude_code.as_ref().or(s.claude_desktop.as_ref())?;
+        let url = blob.get("url")?.as_str()?.to_string();
+        let oauth = s.claude_code.as_ref().and_then(|b| b.get("oauth"));
+        let client_id = oauth.and_then(|o| o.get("clientId")).and_then(Value::as_str).map(str::to_string);
+        let callback_port = oauth.and_then(|o| o.get("callbackPort")).and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok());
+        Some(Remote { name: s.name.clone(), url, client_id, callback_port })
+    }
+
+    /// Every remote server in `servers`, in order.
+    pub fn all(servers: &[CustomServer]) -> Vec<Remote> {
+        servers.iter().filter_map(Remote::of).collect()
+    }
+}
+
+/// Makes the servers under `obj` (a tool's own map of server name to entry)
+/// what `wanted` says, touching only names the launcher owns: those in
+/// `owned` (what it wrote before) and those wanted now. A name the person
+/// already uses for their own server is left alone and not taken. Returns
+/// the names the launcher owns afterwards, to record for the next run.
+pub fn merge_owned(obj: &mut Map<String, Value>, owned: &[String], wanted: Vec<(String, Value)>) -> Vec<String> {
+    for name in owned {
+        if !wanted.iter().any(|(n, _)| n == name) {
+            obj.remove(name);
+        }
+    }
+    let mut now = Vec::new();
+    for (name, entry) in wanted {
+        if obj.contains_key(&name) && !owned.contains(&name) {
+            continue;
+        }
+        obj.insert(name.clone(), entry);
+        now.push(name);
+    }
+    now
+}
+
 impl CustomServer {
     /// The server as a checked list holds it.
     pub fn to_value(&self) -> Value {
@@ -522,6 +629,68 @@ impl CustomServer {
     pub fn shown(&self) -> &str {
         let from = |key: &str| Client::ALL.into_iter().filter_map(|c| self.blob(c)).find_map(|b| b.get(key)?.as_str());
         from("url").map(host).or_else(|| from(SERVER_KEY)).unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    fn server(name: &str, code: Option<Value>, desktop: Option<Value>) -> CustomServer {
+        CustomServer { name: name.into(), claude_code: code, claude_desktop: desktop }
+    }
+
+    #[test]
+    fn remote_from_each_blob() {
+        let code = server("issues", Some(json!({"type": "http", "url": "https://a.example/mcp", "oauth": {"clientId": "abc", "callbackPort": 3119}})), None);
+        assert_eq!(
+            Remote::of(&code),
+            Some(Remote { name: "issues".into(), url: "https://a.example/mcp".into(), client_id: Some("abc".into()), callback_port: Some(3119) })
+        );
+        let desktop = server("docs", None, Some(json!({"transport": "http", "url": "https://b.example/mcp"})));
+        assert_eq!(Remote::of(&desktop).map(|r| (r.url, r.client_id)), Some(("https://b.example/mcp".into(), None)));
+        // Claude Desktop's own server, and a spaced name: Claude Desktop only.
+        assert_eq!(Remote::of(&server("m365", None, Some(json!({"server": "microsoft365"})))), None);
+        assert_eq!(Remote::of(&server("Microsoft 365", None, Some(json!({"url": "https://c.example/mcp"})))), None);
+    }
+
+    #[test]
+    fn merge_touches_only_owned_names() {
+        let mut obj = Map::new();
+        obj.insert("mine".into(), json!({"url": "https://person.example"}));
+        obj.insert("old".into(), json!({"url": "https://old.example"}));
+        let now = merge_owned(
+            &mut obj,
+            &["old".into()],
+            vec![("mine".into(), json!({"url": "https://org.example"})), ("new".into(), json!({"url": "https://new.example"}))],
+        );
+        assert_eq!(now, ["new"]);
+        assert_eq!(obj["mine"], json!({"url": "https://person.example"}), "a person's own server keeps its name");
+        assert!(!obj.contains_key("old"), "a name the launcher wrote and the org dropped goes");
+        assert_eq!(obj["new"], json!({"url": "https://new.example"}));
+        // Signing out: nothing wanted, every owned name goes.
+        assert!(merge_owned(&mut obj, &now, vec![]).is_empty());
+        assert_eq!(obj.keys().collect::<Vec<_>>(), ["mine"]);
+    }
+
+    #[test]
+    fn sign_out_keeps_names_another_tool_still_holds() {
+        let dir = std::env::temp_dir().join(format!("consus-record-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(RECORD_FILE);
+        let mut r = Record::default();
+        r.claude_code.insert("issues".into(), String::new());
+        r.seen.insert("issues".into(), "h".into());
+        r.tools.insert("opencode".into(), vec!["issues".into()]);
+        r.save(&path).unwrap();
+        sign_out(&path, true).unwrap();
+        let kept = Record::load(&path);
+        assert_eq!(kept.tools["opencode"], ["issues"], "a tool whose removal failed keeps its names");
+        assert!(kept.claude_code.is_empty() && kept.seen.is_empty());
+        update(&path, |r| r.tools.clear()).unwrap();
+        sign_out(&path, true).unwrap();
+        assert!(!path.exists(), "with every tool clear, the record goes");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

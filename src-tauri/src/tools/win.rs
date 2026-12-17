@@ -403,6 +403,14 @@ fn scrub(cmd: &mut Command, drop: impl Fn(&str) -> bool) {
     }
 }
 
+/// The `codex` the launcher runs for `codex mcp logout`, with no console
+/// window.
+pub(super) fn codex_command() -> Option<Command> {
+    let mut c = cli_command(&terminal_cli(Tool::Codex)?);
+    c.creation_flags(CREATE_NO_WINDOW);
+    Some(c)
+}
+
 /// The `claude` the launcher runs for `claude mcp`, with no console window.
 pub(super) fn claude_command() -> Option<Command> {
     let mut c = cli_command(&terminal_cli(Tool::Code)?);
@@ -530,6 +538,8 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
                 let _ = app.emit("tool-notice", json!({ "tool": super::key(t), "message": CODEX_NO_LIST }));
             }
             codex::write_config(&home, models, bundled.as_ref(), target)?;
+            // One left by an earlier run holds the key it started with.
+            super::connectors::stop_codex_daemon(&app, &home);
             let mut c = cli_command(&exe);
             if exe.ends_with(PACKAGED_CODEX) {
                 // ChatGPT's own engine (26.1123), standing in for Codex CLI:

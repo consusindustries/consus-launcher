@@ -21,7 +21,7 @@ mod terminal;
 pub(crate) mod vscode;
 #[cfg(windows)]
 mod win;
-use connectors::{launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
+use connectors::{codex_logout, launch_claude_connectors, remove_claude_connectors, sign_out_connectors};
 use terminal::{terminal_script, CLAUDE_SCRUB, CODEX_SCRUB};
 use crate::{chatgpt, claude_code, cline, codex, config, factory, keychain, opencode, pi, settings};
 
@@ -1094,15 +1094,29 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
     }
     if t == Tool::VsCode {
         let _ = rect;
-        return vscode::launch(app, &models, &settings.target);
+        let launched = vscode::launch(app.clone(), &models, &settings.target);
+        connector_notice(&app, t);
+        return launched;
     }
     if !cfg!(target_os = "macos") {
         let _ = rect;
-        return other_launch(app, t, &models, &settings.target);
+        let launched = other_launch(app.clone(), t, &models, &settings.target);
+        connector_notice(&app, t);
+        return launched;
     }
-    match app_spec(t) {
-        Some(s) => launch_app(app, t, s, rect, &models, &settings.target),
-        None => launch_terminal(app, t, rect, &models, &settings.target),
+    let launched = match app_spec(t) {
+        Some(s) => launch_app(app.clone(), t, s, rect, &models, &settings.target),
+        None => launch_terminal(app.clone(), t, rect, &models, &settings.target),
+    };
+    connector_notice(&app, t);
+    launched
+}
+
+/// A connector step that failed during this launch (custom::launch_step),
+/// on the tool's tile. The tool opened anyway.
+fn connector_notice(app: &AppHandle, t: Tool) {
+    if let Some(message) = crate::custom::take_notice(key(t)) {
+        let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": message }));
     }
 }
 
@@ -1246,9 +1260,12 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             } else {
                 Ok(())
             };
+            codex_logout(&app, &home, t);
             remove_config(&home, &catalog, t).and(closed)
         })
-        .chain([sign_out_connectors(&app, &home)])
+        // Last, after every tool's removal has read the owned names it needs
+        // from the record: `once_with`, since an array would run it first.
+        .chain(std::iter::once_with(|| sign_out_connectors(&app, &home)))
         .fold(Ok(()), Result::and)
 }
 
@@ -1257,7 +1274,7 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
 fn holds_launcher_config(home: &Path, t: Tool) -> bool {
     match t {
         Tool::Desktop => config::has_claude_desktop(home),
-        Tool::ChatGpt => chatgpt::has_config(home),
+        Tool::ChatGpt => chatgpt::has_config(home) || chatgpt::has_servers(),
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => false,
     }
 }
@@ -1292,6 +1309,7 @@ pub fn remove_turned_off(app: &AppHandle) {
         // A running app writes its config back when it quits; the next
         // start tries again.
         if !app_running(t) {
+            codex_logout(app, &home, t);
             let _ = remove_config(&home, &catalog, t);
         }
         if t == Tool::Code {
