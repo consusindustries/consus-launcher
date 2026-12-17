@@ -41,6 +41,9 @@ getrandom = "=0.4.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
+# Already in the tree via getrandom, mio, ring and others; posix_spawn for
+# starting Claude and ChatGPT responsible for themselves (tools/spawn.rs).
+libc = "=0.2.189"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }

@@ -20,6 +20,7 @@ use crate::models::Target;
 pub(crate) mod command;
 mod connectors;
 mod dual;
+mod spawn;
 mod terminal;
 pub(crate) mod vscode;
 #[cfg(windows)]
@@ -969,9 +970,9 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
         Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
     }
 
-    // The app's own output is not the launcher's to read or keep.
+    // The app's own output is not the launcher's to read or keep (spawn
+    // gives it /dev/null).
     let mut cmd = Command::new(&bin);
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
     // The launcher's own Claude session must not leak into either app, and
     // ChatGPT's embedded Codex must not read another home or endpoint.
     for (k, _) in std::env::vars_os() {
@@ -984,7 +985,8 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
         cmd.env(k, v);
     }
     let before = running_pids(s.process);
-    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+    // Responsible for itself on macOS, not the launcher's (tools/spawn.rs).
+    let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("{}: {e}", bin.display()))?;
     let (pid, started) = (child.id(), Instant::now());
     let handle = app.clone();
     track(&app, Running { tool: t, pid, terminal: None, copy: false }, move || {
@@ -1077,7 +1079,9 @@ fn launch_copy(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, 
 
     let exe = copies.exe(&bundle);
     let before = dual::pids_at(&dual::processes(), &exe);
-    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+    // Responsible for itself, not the launcher's (tools/spawn.rs): its
+    // privacy prompts name the app, and the launcher's grants stay its own.
+    let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("{}: {e}", exe.display()))?;
     let (pid, started) = (child.id(), Instant::now());
     let handle = app.clone();
     track(&app, Running { tool: t, pid, terminal: None, copy: true }, move || {
