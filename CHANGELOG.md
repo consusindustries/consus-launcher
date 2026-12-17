@@ -9,6 +9,8 @@ What changed in each release. Each release's GitHub page shows its section.
 - Claude Code's `/model` menu lists the Consus models by name, in your organization's order, with the level beside each (Claude Code 2.1.242 or later; older versions ignore it). On macOS and Windows.
 - A folder's own settings can no longer send a Claude Code or Codex session elsewhere: Claude Code starts with the launcher's settings file, which outranks the folder's and fixes the variables that change its provider, address, key, headers, proxy and trusted certificates; on macOS Codex gets the key from the launcher's helper instead of `CONSUS_API_KEY`, so a folder's MCP server cannot ask for it. Codex on Windows is unchanged.
 - Settings files are written whole (to a temp file, then renamed), so sessions starting together never read half of one.
+- The launcher runs without its window, for scripts and tests: `setup`, `status`, `key` and `logout`, with `--json` for the first two. `setup` writes what opening an app would, and opens nothing. See the README's "Without the window".
+- A separate test build, pointed at test servers when it is compiled. A released build cannot be pointed elsewhere.
 
 ## v1.9.0 (2026-12-14)
 

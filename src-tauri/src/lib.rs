@@ -1,8 +1,10 @@
+mod build_kind;
 mod chatgpt;
 mod claude_code;
 mod cline;
 mod clipboard;
 mod codex;
+mod commands;
 mod config;
 mod custom;
 mod factory;
@@ -49,6 +51,13 @@ pub fn run() {
     if command_mode() {
         std::process::exit(tools::command::main());
     }
+    if let Some(code) = commands::run(std::env::args().skip(1).collect()) {
+        std::process::exit(code);
+    }
+    let mut context = tauri::generate_context!();
+    // The same id as the keychain entry and the windowless commands: a test
+    // build's is its own (build_kind.rs).
+    context.config_mut().identifier = build_kind::APP_ID.into();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(tools::Children(Mutex::new(Vec::new())))
@@ -78,6 +87,7 @@ pub fn run() {
             keychain::keychain_delete_key,
             portal::validate_key,
             portal::check_update,
+            build_kind::portal_url,
             portal::sync_device_policy,
             settings::get_settings,
             signin::start_signin,
@@ -96,7 +106,7 @@ pub fn run() {
             tools::remove_tool_configs,
             tools::vscode::vscode_copy_key,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {

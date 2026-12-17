@@ -43,16 +43,25 @@ pub const OPENCODE_HELPER_NAME: &str = "opencode-key-helper";
 pub const CLINE_HELPER_NAME: &str = "cline-key-helper";
 const TERMINAL_APP: &str = "/System/Applications/Utilities/Terminal.app";
 
-/// What setting a terminal tool up needs from where it runs: the launcher's
-/// window, or the `consus` command in the person's own terminal
-/// (command.rs), which has no window. One code path for both.
-pub(crate) trait Host {
+/// What setting a tool up needs from where it runs: the launcher's window,
+/// the `consus` command in the person's own terminal (command.rs), or a
+/// command that opens nothing (commands.rs). Only the first has a window.
+/// One code path for all three.
+pub(crate) trait Host: Sync {
     fn home(&self) -> Option<PathBuf>;
     /// The launcher's own folder: the key helpers, the cached settings.
     fn config_dir(&self) -> Option<PathBuf>;
     /// A notice for the tool's tile, or a line in the terminal.
     fn notice(&self, tool: &str, message: &str);
+    /// What this launcher started and still watches: nothing, without a
+    /// window.
+    fn started(&self, _: Tool) -> Vec<Running> {
+        Vec::new()
+    }
 }
+
+pub(crate) const NO_HOME: &str = "No home folder.";
+pub(crate) const NO_FOLDER: &str = "No folder for the launcher's files.";
 
 impl Host for AppHandle {
     fn home(&self) -> Option<PathBuf> {
@@ -63,6 +72,9 @@ impl Host for AppHandle {
     }
     fn notice(&self, tool: &str, message: &str) {
         let _ = self.emit("tool-notice", json!({ "tool": tool, "message": message }));
+    }
+    fn started(&self, t: Tool) -> Vec<Running> {
+        ours(self, t)
     }
 }
 
@@ -101,11 +113,11 @@ pub fn write_helpers_in(dir: &Path) -> Result<(), String> {
 /// signing in. A copy of the launcher run from where it will not stay (the
 /// disk image, or a copy macOS runs from a temporary place) writes none, so
 /// the helpers keep pointing at the installed launcher.
-pub fn write_helpers(app: &AppHandle) {
+pub fn write_helpers(app: &dyn Host) {
     if std::env::current_exe().is_ok_and(|e| transient(&e)) {
         return;
     }
-    let written = app.path().app_config_dir().map_err(|e| e.to_string()).and_then(|d| write_helpers_in(&d));
+    let written = app.config_dir().ok_or_else(|| NO_FOLDER.to_string()).and_then(|d| write_helpers_in(&d));
     if let Err(e) = written {
         eprintln!("key helpers: {e}");
     }
@@ -332,9 +344,9 @@ enum CatalogMiss {
 /// The ChatGPT app's model catalog, built like Codex CLI's from the Codex
 /// engine that comes with the app, into the launcher's own folder. Without
 /// it the app lists OpenAI's own models, which the gateway refuses.
-fn chatgpt_catalog(app: &AppHandle, engine: Option<&Path>, models: &Value, target: &Target) -> Result<PathBuf, CatalogMiss> {
+fn chatgpt_catalog(app: &dyn Host, engine: Option<&Path>, models: &Value, target: &Target) -> Result<PathBuf, CatalogMiss> {
     let engine = engine.ok_or(CatalogMiss::NoEngine)?;
-    let dir = app.path().app_config_dir().map_err(|_| CatalogMiss::NotSaved)?;
+    let dir = app.config_dir().ok_or(CatalogMiss::NotSaved)?;
     // An empty home of its own, so the listing never reads the user's ~/.codex.
     let probe = dir.join("codex-probe");
     fs::create_dir_all(&probe).map_err(|_| CatalogMiss::NotSaved)?;
@@ -406,7 +418,7 @@ fn codex_cli(app: &dyn Host) -> Option<PathBuf> {
 
 /// The program a terminal tool runs, found the way the user's terminal
 /// would find it.
-fn terminal_cli(app: &AppHandle, t: Tool) -> Option<PathBuf> {
+fn terminal_cli(app: &dyn Host, t: Tool) -> Option<PathBuf> {
     match t {
         Tool::Codex => codex_cli(app),
         _ => cli(app, terminal_process(t)?),
@@ -720,6 +732,9 @@ fn running_pids(process: &str) -> Vec<u32> {
     // Options before the name: pgrep stops reading options at the first
     // pattern. -u is the effective user, the one ps shows.
     let mut pgrep = Command::new("pgrep");
+    // Its own ancestors too, which it leaves out by default: a command may
+    // be run from a terminal inside the very app it asks about.
+    pgrep.arg("-a");
     if let Some(uid) = UID.as_deref() {
         pgrep.args(["-u", uid]);
     }
@@ -845,7 +860,7 @@ fn notice(app: &AppHandle, t: Tool, err: &str) {
     } else {
         format!("{} opened but could not be placed: {err}", name(t))
     };
-    let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": message }));
+    app.notice(key(t), &message);
 }
 
 /// While a tool is running the launcher is a backdrop: the tool's window
@@ -856,7 +871,7 @@ fn set_backdrop(app: &AppHandle, on: bool) {
     }
 }
 
-fn ours(app: &AppHandle, t: Tool) -> Vec<Running> {
+pub(crate) fn ours(app: &AppHandle, t: Tool) -> Vec<Running> {
     let children = app.state::<Children>();
     let guard = children.0.lock().unwrap();
     guard.iter().filter(|r| r.tool == t).cloned().collect()
@@ -897,10 +912,35 @@ fn track_with(app: &AppHandle, entry: Running, backdrop: bool, wait: impl FnOnce
     });
 }
 
+const NO_KEY: &str = "No key in the keychain. Connect first.";
+
+/// Writes a desktop app's settings. The app must not be running: it writes
+/// its own back as it quits.
+fn configure_app(app: &dyn Host, t: Tool, bundle_dir: &Path, home: &Path, models: &Value, target: &Target) -> Result<(), String> {
+    match t {
+        Tool::Desktop => {
+            let helper = helper_path(&app.config_dir().ok_or(NO_FOLDER)?, HELPER_NAME);
+            config::write_helper(&helper)?;
+            config::write_claude_desktop(home, &helper, models, target)
+        }
+        Tool::ChatGpt => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            let helper = helper_path(&app.config_dir().ok_or(NO_FOLDER)?, CODEX_HELPER_NAME);
+            config::write_helper(&helper)?;
+            let catalog = chatgpt_catalog(app, bundled_codex(bundle_dir).as_deref(), models, target);
+            if let Err(miss) = catalog {
+                app.notice(key(t), &chatgpt_no_catalog(miss));
+            }
+            chatgpt::write_config(home, models, target, catalog.ok().as_deref(), &helper)
+        }
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => Err(format!("{} is not a desktop app.", name(t))),
+    }
+}
+
 fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, target: &Target) -> Result<(), String> {
     let bundle_dir = app_path(&app, &s).ok_or_else(|| format!("{} is not installed.", name(t)))?;
     let bin = bundle_dir.join("Contents/MacOS").join(s.exec);
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let home = app.home().ok_or(NO_HOME)?;
 
     // Already ours: bring it back into the glass, touch nothing else.
     let mine: Vec<u32> = ours(&app, t).iter().map(|r| r.pid).collect();
@@ -934,25 +974,11 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
     // config on the way out. The key reaches each app the way its format
     // allows without ever being written to a file.
     let mut env: Option<(&str, String)> = None;
-    match t {
-        Tool::Desktop if policy => {}
-        Tool::Desktop => {
-            let helper = helper_path(&app.path().app_config_dir().map_err(|e| e.to_string())?, HELPER_NAME);
-            config::write_helper(&helper)?;
-            config::write_claude_desktop(&home, &helper, models, target)?;
-        }
-        Tool::ChatGpt => {
-            let k = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
-            let helper = helper_path(&app.path().app_config_dir().map_err(|e| e.to_string())?, CODEX_HELPER_NAME);
-            config::write_helper(&helper)?;
-            let catalog = chatgpt_catalog(&app, bundled_codex(&bundle_dir).as_deref(), models, target);
-            if let Err(miss) = catalog {
-                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
-            }
-            chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
-            env = Some(("CONSUS_API_KEY", k));
-        }
-        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline | Tool::Factory | Tool::VsCode => return Err(format!("{} is not a desktop app.", name(t))),
+    if !policy {
+        configure_app(&app, t, &bundle_dir, &home, models, target)?;
+    }
+    if t == Tool::ChatGpt {
+        env = Some(("CONSUS_API_KEY", keychain::get_key().ok_or(NO_KEY)?));
     }
 
     // The app's own output is not the launcher's to read or keep.
@@ -1123,9 +1149,8 @@ fn launch_terminal(app: AppHandle, t: Tool, rect: Rect, models: &Value, target: 
     Ok(())
 }
 
-#[tauri::command]
-pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value) -> Result<(), String> {
-    let t = tool_from_key(&tool).ok_or_else(|| format!("unknown tool {tool}"))?;
+/// The settings, if this platform has the tool and they allow it.
+fn permitted(t: Tool) -> Result<settings::Settings, String> {
     let settings = settings::current()?;
     if !offered(t) {
         return Err(format!("{} is not available on this platform yet.", name(t)));
@@ -1133,6 +1158,97 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
     if !settings.allows(key(t)) {
         return Err(format!("Your organization has not enabled {} in the launcher.", name(t)));
     }
+    Ok(settings)
+}
+
+/// What setting a tool up without opening it came to.
+#[derive(Debug, PartialEq)]
+pub enum SetUp {
+    Done,
+    /// The organization's own policy sets it up, so there was nothing to
+    /// write.
+    Managed,
+}
+
+/// Everything opening a tool does before the tool starts, and no more:
+/// nothing is opened, closed, or stopped. A tool that writes its settings
+/// back as it quits must be closed first, by whoever is using it.
+pub fn set_up(app: &dyn Host, t: Tool, models: &Value) -> Result<SetUp, String> {
+    let settings = permitted(t)?;
+    let target = &settings.target;
+    // VS Code's lock cannot carry everything, so the launcher still writes.
+    let managed = t != Tool::VsCode && org_policy(t);
+    let done = if t == Tool::VsCode {
+        vscode::set_up(app, models, target)
+    } else if app_spec(t).is_some() && managed {
+        Ok(())
+    } else if app_running(t) {
+        Err(format!("{} is open. Close it, then set it up again.", name(t)))
+    } else if !cfg!(target_os = "macos") {
+        other_set_up(app, t, models, target)
+    } else if let Some(s) = app_spec(t) {
+        let bundle_dir = app_path(app, &s).ok_or_else(|| format!("{} is not installed.", name(t)))?;
+        configure_app(app, t, &bundle_dir, &app.home().ok_or(NO_HOME)?, models, target)
+    } else {
+        terminal::configure(app, t, models, target).map(|_| ())
+    };
+    connector_notice(app, t);
+    done.map(|_| if managed { SetUp::Managed } else { SetUp::Done })
+}
+
+/// A tool as a command without a window names and reports it.
+pub struct Listed {
+    pub tool: Tool,
+    /// The portal's id for it, as in the `Tools` setting.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub allowed: bool,
+    pub installed: bool,
+    pub managed: bool,
+}
+
+/// The portal's ids for the tools this platform has.
+pub fn ids() -> Vec<&'static str> {
+    TOOLS.into_iter().filter(|t| offered(*t)).map(|t| settings::tool_id(key(t))).collect()
+}
+
+/// Every tool this platform has, as it is on this machine.
+pub fn list(app: &dyn Host) -> Vec<Listed> {
+    let settings = settings::current().ok();
+    TOOLS
+        .into_iter()
+        .filter(|t| offered(*t))
+        .map(|t| {
+            let installed = installed(app, t);
+            Listed {
+                tool: t,
+                id: settings::tool_id(key(t)),
+                name: name(t),
+                allowed: settings.as_ref().is_some_and(|s| s.allows(key(t))),
+                installed,
+                managed: installed && org_policy(t),
+            }
+        })
+        .collect()
+}
+
+fn installed(app: &dyn Host, t: Tool) -> bool {
+    if t == Tool::VsCode {
+        vscode::installed(app)
+    } else if !cfg!(target_os = "macos") {
+        other_status(t).0
+    } else {
+        match app_spec(t) {
+            Some(s) => app_path(app, &s).is_some(),
+            None => terminal_cli(app, t).is_some(),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value) -> Result<(), String> {
+    let t = tool_from_key(&tool).ok_or_else(|| format!("unknown tool {tool}"))?;
+    let settings = permitted(t)?;
     if t == Tool::VsCode {
         let _ = rect;
         let launched = vscode::launch(app.clone(), &models, &settings.target);
@@ -1250,9 +1366,9 @@ fn pins_from_env0(out: &str) -> Pins {
 
 /// A connector step that failed during this launch (custom::launch_step),
 /// on the tool's tile. The tool opened anyway.
-fn connector_notice(app: &AppHandle, t: Tool) {
+fn connector_notice(app: &dyn Host, t: Tool) {
     if let Some(message) = crate::custom::take_notice(key(t)) {
-        let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": message }));
+        app.notice(key(t), &message);
     }
 }
 
@@ -1361,9 +1477,9 @@ fn end_process(pid: u32) {
 }
 
 /// The launcher's home folder and ChatGPT catalog.
-fn removal_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let catalog = app.path().app_config_dir().map(|d| d.join(CHATGPT_CATALOG)).unwrap_or_default();
+fn removal_paths(app: &dyn Host) -> Result<(PathBuf, PathBuf), String> {
+    let home = app.home().ok_or(NO_HOME)?;
+    let catalog = app.config_dir().map(|d| d.join(CHATGPT_CATALOG)).unwrap_or_default();
     Ok((home, catalog))
 }
 
@@ -1378,7 +1494,12 @@ pub async fn connector_notices(set_up: Vec<String>) -> Vec<Value> {
 /// thread.
 #[tauri::command]
 pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
-    let (home, catalog) = removal_paths(&app)?;
+    remove_all(&app)
+}
+
+/// Sign out's second half: what the launcher wrote goes from every tool.
+pub fn remove_all(app: &dyn Host) -> Result<(), String> {
+    let (home, catalog) = removal_paths(app)?;
     TOOLS
         .into_iter()
         .map(|t| {
@@ -1389,19 +1510,19 @@ pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
             // reason is reported so the person can close it.
             // VS Code: only the instance this launcher started, by its pid.
             let closed = if t == Tool::VsCode {
-                vscode::quit_ours(&app);
+                vscode::quit_ours(app);
                 Ok(())
             } else if holds_launcher_config(&home, t) {
                 quit_app(t)
             } else {
                 Ok(())
             };
-            codex_logout(&app, &home, t);
+            codex_logout(app, &home, t);
             remove_config(&home, &catalog, t).and(closed)
         })
         // Last, after every tool's removal has read the owned names it needs
         // from the record: `once_with`, since an array would run it first.
-        .chain(std::iter::once_with(|| sign_out_connectors(&app, &home)))
+        .chain(std::iter::once_with(|| sign_out_connectors(app, &home)))
         .fold(Ok(()), Result::and)
 }
 
@@ -1437,7 +1558,7 @@ fn turned_off(s: &settings::Settings) -> Vec<Tool> {
 /// wrote for it, so it stops reaching Consus through the launcher. Settings
 /// that fail to load change nothing: they hide every tool until fixed, and a
 /// typo should not undo anyone's setup.
-pub fn remove_turned_off(app: &AppHandle) {
+pub fn remove_turned_off(app: &dyn Host) {
     let (Ok(s), Ok((home, catalog))) = (settings::current(), removal_paths(app)) else {
         return;
     };
@@ -1553,6 +1674,11 @@ fn other_launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Res
 }
 
 #[cfg(windows)]
+fn other_set_up(app: &dyn Host, t: Tool, models: &Value, target: &Target) -> Result<(), String> {
+    win::configure(app, t, models, target).map(|_| ())
+}
+
+#[cfg(windows)]
 fn other_terminate(mine: &[Running]) {
     win::terminate(mine)
 }
@@ -1565,6 +1691,11 @@ fn other_status(_: Tool) -> (bool, Option<String>) {
 #[cfg(not(windows))]
 fn other_launch(_: AppHandle, _: Tool, _: &Value, _: &Target) -> Result<(), String> {
     Err("Tool launch is not supported on this platform yet.".into())
+}
+
+#[cfg(not(windows))]
+fn other_set_up(_: &dyn Host, _: Tool, _: &Value, _: &Target) -> Result<(), String> {
+    Err("Setting tools up is not supported on this platform yet.".into())
 }
 
 #[cfg(not(windows))]

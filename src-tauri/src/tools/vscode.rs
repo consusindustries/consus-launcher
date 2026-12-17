@@ -23,10 +23,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(windows)]
+use tauri::Manager;
 
 use super::terminal::VSCODE_SCRUB;
-use super::{key, ours, track_with, Running, Tool};
+use super::{key, ours, track_with, Host, Running, Tool, NO_HOME};
 use crate::models::Target;
 
 /// The oldest VS Code the four "Update API Key" steps were checked on
@@ -43,21 +45,21 @@ struct Install {
 }
 
 #[cfg(target_os = "macos")]
-fn find(app: &AppHandle) -> Option<Install> {
+fn find(app: &dyn Host) -> Option<Install> {
     let bundle = super::bundle_path(app, "Visual Studio Code.app")?;
     let bin = bundle.join("Contents/MacOS/Code");
     bin.is_file().then(|| Install { bin, app_dir: bundle.join("Contents/Resources/app"), bundle })
 }
 
 #[cfg(windows)]
-fn find(_: &AppHandle) -> Option<Install> {
+fn find(_: &dyn Host) -> Option<Install> {
     let bin = windows::code_exe()?;
     let app_dir = windows::app_dir(bin.parent()?)?;
     Some(Install { bin, app_dir })
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn find(_: &AppHandle) -> Option<Install> {
+fn find(_: &dyn Host) -> Option<Install> {
     None
 }
 
@@ -147,12 +149,39 @@ fn running(app: &AppHandle) -> Option<u32> {
     ours(app, Tool::VsCode).into_iter().map(|r| r.pid).find(|p| alive(*p))
 }
 
-pub fn launch(app: AppHandle, models: &Value, target: &Target) -> Result<(), String> {
-    let install = find(&app).ok_or("VS Code is not installed.")?;
-    if let Some(why) = too_old(&install.app_dir) {
-        return Err(why);
+/// The installed VS Code, if it is new enough.
+fn usable(app: &dyn Host) -> Result<Install, String> {
+    let install = find(app).ok_or("VS Code is not installed.")?;
+    too_old(&install.app_dir).map_or(Ok(install), Err)
+}
+
+fn configure(home: &Path, models: &Value, target: &Target) -> Result<(), String> {
+    crate::vscode::write_config(home, models, target)?;
+    let ext = crate::vscode::extensions_dir(home);
+    std::fs::create_dir_all(&ext).map_err(|e| format!("{}: {e}", ext.display()))
+}
+
+pub fn installed(app: &dyn Host) -> bool {
+    find(app).is_some()
+}
+
+/// The launcher's instance set up, not opened. Not its state file: a missing
+/// one is how the first real opening knows to start on ~/Consus. Refused
+/// while that instance runs, whoever started it: VS Code keeps its pid in
+/// `code.lock` in its data folder.
+pub fn set_up(app: &dyn Host, models: &Value, target: &Target) -> Result<(), String> {
+    usable(app)?;
+    let home = app.home().ok_or(NO_HOME)?;
+    let lock = crate::vscode::data_dir(&home).join("code.lock");
+    if std::fs::read_to_string(lock).ok().and_then(|s| s.trim().parse().ok()).is_some_and(alive) {
+        return Err("VS Code is open. Close the one the launcher opened, then set it up again.".into());
     }
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    configure(&home, models, target)
+}
+
+pub fn launch(app: AppHandle, models: &Value, target: &Target) -> Result<(), String> {
+    let install = usable(&app)?;
+    let home = app.home().ok_or(NO_HOME)?;
 
     // Already ours: starting it again with the same folders brings its
     // window forward; that second process hands over and exits. Nothing is
@@ -167,10 +196,8 @@ pub fn launch(app: AppHandle, models: &Value, target: &Target) -> Result<(), Str
 
     // The config first: if it fails, no state file is left behind, so the
     // next try still counts as a new instance and opens ~/Consus.
-    crate::vscode::write_config(&home, models, target)?;
+    configure(&home, models, target)?;
     let new = crate::vscode::write_state(&home)?;
-    let ext = crate::vscode::extensions_dir(&home);
-    std::fs::create_dir_all(&ext).map_err(|e| format!("{}: {e}", ext.display()))?;
     let work = crate::claude_code::work_dir(&home);
     if new {
         std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -192,8 +219,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(15);
 /// Closes the launcher's VS Code, if it runs, at sign out and at launcher
 /// exit: asked first, ended if it does not close. Only the pid this
 /// launcher started (and on Windows its children).
-pub fn quit_ours(app: &AppHandle) {
-    for pid in ours(app, Tool::VsCode).into_iter().map(|r| r.pid).filter(|p| alive(*p)) {
+pub fn quit_ours(app: &dyn Host) {
+    for pid in app.started(Tool::VsCode).into_iter().map(|r| r.pid).filter(|p| alive(*p)) {
         ask_to_close(pid);
         for _ in 0..(CLOSE_WAIT.as_millis() / 200) {
             if !alive(pid) {

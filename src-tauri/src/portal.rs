@@ -3,10 +3,10 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use tauri::AppHandle;
 
+use crate::build_kind::PORTAL_URL;
 use crate::settings::{self, Cached};
 
 pub const USER_AGENT: &str = concat!("ConsusLauncher/", env!("CARGO_PKG_VERSION"));
-pub const PORTAL_URL: &str = "https://portal.consus.io";
 
 #[derive(Debug, Serialize)]
 pub struct ConnectResult {
@@ -183,7 +183,7 @@ pub async fn refresh_device_policy(key: &str, limit: Option<std::time::Duration>
 
 /// Where the portal says which launcher is newest: a static file anyone can
 /// read, so the check sends no key and nothing about the user.
-const LATEST_URL: &str = concat!("https://portal.consus.io", "/assets/launcher/latest.json");
+const LATEST_PATH: &str = "/assets/launcher/latest.json";
 /// The only place an update may point: this project's releases on GitHub.
 const RELEASES_PATH: &str = "/consusindustries/consus-launcher/releases/";
 
@@ -228,7 +228,7 @@ pub async fn check_update() -> Option<Update> {
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .ok()?;
-    let latest: serde_json::Value = client.get(LATEST_URL).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    let latest: serde_json::Value = client.get(format!("{PORTAL_URL}{LATEST_PATH}")).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
     newer(&latest, env!("CARGO_PKG_VERSION"))
 }
 

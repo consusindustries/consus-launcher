@@ -37,7 +37,7 @@ pub const NAME: &str = "consus";
 const BIN_DIR: &str = ".local/bin";
 /// The launcher's folder (tauri.conf.json's identifier, a test checks):
 /// the command has no app to ask.
-const IDENTIFIER: &str = "io.consus.launcher";
+const IDENTIFIER: &str = crate::build_kind::APP_ID;
 /// How long each read from the gateway may take before the saved copy is used.
 const NETWORK_LIMIT: Duration = Duration::from_secs(6);
 
@@ -153,7 +153,7 @@ fn prepare(t: Tool, home: &Path) -> Result<String, String> {
 }
 
 /// An exclusive lock on a file in the launcher's folder, held until dropped.
-fn setup_lock(dir: &Path) -> Result<fs::File, String> {
+pub fn setup_lock(dir: &Path) -> Result<fs::File, String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("consus-command.lock");
     let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;

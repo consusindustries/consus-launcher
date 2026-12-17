@@ -51,6 +51,19 @@ Organizations that have not connected an identity provider yet can paste a key f
 
 **On Windows:** Claude Desktop's settings go to `%LOCALAPPDATA%\Claude-3p`; ChatGPT's to `%USERPROFILE%\.codex\config.toml`; the terminal tools' profile folders and `Consus` folder are in `%USERPROFILE%`, and each opens in its own console window.
 
+## Without the window
+
+For scripts and tests, the same program runs one command and exits. On macOS it is `"/Applications/Consus Launcher.app/Contents/MacOS/consus-launcher"`.
+
+| Command | What it does |
+|---|---|
+| `setup <app>...` or `setup --all` | Writes the settings opening the app would, without opening it. Reads your organization's settings first. An open Claude Desktop, ChatGPT or launcher VS Code is refused, not closed |
+| `status` | Who is signed in, whether the key works, and each app: allowed, installed, managed |
+| `key` | Prints this computer's Consus API key, as the key helpers do |
+| `logout` | The window's sign out: revokes the key and removes the launcher's settings. Claude Desktop or ChatGPT is closed first if it holds them |
+
+Apps are named as in the `Tools` setting (`claude-code`, `codex-cli`). `setup` and `status` take `--json`. Results go to stdout, problems to stderr; the exit code is 0 done, 1 failed, 2 wrong command, 3 not signed in. Signing in still needs the window, or a key the credential helper already obtained. If the keychain is locked, as it can be over SSH, the command says so and changes nothing.
+
 ## What it does not do
 
 - No proxy and no TLS interception, ever.
@@ -193,6 +206,16 @@ npm run check          # the lint, pin check, and tests CI runs
 `scripts/real-tools-test.sh` also runs the opt-in tests against the real Claude Code installed on this Mac and on a Windows VM (Parallels), on demand rather than in CI; its header says what it needs and when to run it.
 
 Dependencies are pinned to exact versions and `Cargo.lock` is committed. The UI is plain HTML, CSS, and TypeScript with no runtime packages beyond Tauri's own.
+
+### A build for tests
+
+`--features test-build` makes a separate program for use against test servers. Both addresses are fixed when it is compiled, and the build stops if one is missing or is Consus's own:
+
+```bash
+CONSUS_TEST_PORTAL_URL=http://127.0.0.1:8080 CONSUS_TEST_GATEWAY_URL=http://127.0.0.1:8081 npm run tauri build -- --features test-build
+```
+
+It keeps its key, settings and folder under `io.consus.launcher.test` (on Windows, the registry keys end in `Launcher Test`). The apps' own folders, such as `~/.codex-consus-gateway`, and the credential helper's `~/.consus` are the same as the real launcher's, so run it only on a test machine or under another home folder: beside a real sign-in it would take over the credential helper's real key and send it to the test gateway. A released build has no such switch. Run `npm run check` without the feature: the tests expect the real addresses.
 
 ## Releases and SBOM
 

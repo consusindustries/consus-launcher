@@ -4,7 +4,7 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const DEFAULT_ENDPOINT: &str = "https://api.consus.io";
+pub use crate::build_kind::DEFAULT_ENDPOINT;
 /// ITAR unless the org's settings say otherwise (decided 2026-09-22).
 pub const DEFAULT_LEVEL: &str = "itar";
 

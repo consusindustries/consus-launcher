@@ -1,6 +1,6 @@
 use keyring::Entry;
 
-const SERVICE: &str = "io.consus.launcher";
+const SERVICE: &str = crate::build_kind::APP_ID;
 const DEFAULT_ACCOUNT: &str = "default";
 
 fn entry() -> Result<Entry, String> {
@@ -8,7 +8,17 @@ fn entry() -> Result<Entry, String> {
 }
 
 pub fn get_key() -> Option<String> {
-    entry().ok()?.get_password().ok().filter(|k| !k.is_empty())
+    read_key().ok().flatten()
+}
+
+/// The key, or None when there is none; an error when the keychain would not
+/// say (locked, or it refused this program), which is not the same thing.
+pub fn read_key() -> Result<Option<String>, String> {
+    match entry()?.get_password() {
+        Ok(k) => Ok(Some(k).filter(|k| !k.is_empty())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("The keychain could not be read, so this stopped before changing anything: {e}")),
+    }
 }
 
 #[tauri::command]

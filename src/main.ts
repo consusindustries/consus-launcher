@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
 
-const PORTAL_URL = "https://portal.consus.io";
+// The portal this build talks to (src-tauri/src/build_kind.rs).
+const openPortal = async (): Promise<void> => openUrl(await invoke<string>("portal_url"));
 // Tools the launcher detects, configures, and launches.
 type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "cline" | "factory" | "vscode";
 const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "cline", "factory", "vscode"];
@@ -426,7 +427,7 @@ function wireConnect(): void {
   $("signinBtn").addEventListener("click", () => void signIn());
   $("signinCancel").addEventListener("click", cancelSignIn);
   $("openPortal").addEventListener("click", () => {
-    void openUrl(PORTAL_URL);
+    void openPortal();
     $("c1").className = "cn done";
     $("c1").textContent = "✓";
     $("c2").className = "cn done";
@@ -479,7 +480,7 @@ function wireKeysTab(): void {
       return;
     }
     if (t.dataset.portal) {
-      void openUrl(PORTAL_URL);
+      void openPortal();
       return;
     }
     if (t.dataset.save) {

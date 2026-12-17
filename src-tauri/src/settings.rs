@@ -50,7 +50,7 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 use crate::custom;
 use crate::models::{valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_LEVEL};
 
-pub const DOMAIN: &str = "io.consus.launcher";
+pub const DOMAIN: &str = crate::build_kind::APP_ID;
 
 /// The portal's tool ids, and the launcher's key for each.
 const TOOL_IDS: [(&str, &str); 9] = [
@@ -64,6 +64,11 @@ const TOOL_IDS: [(&str, &str); 9] = [
     ("factory", "factory"),
     ("vscode", "vscode"),
 ];
+
+/// The portal's id for a launcher key.
+pub fn tool_id(key: &str) -> &'static str {
+    TOOL_IDS.iter().find(|(_, k)| *k == key).map_or("", |(id, _)| id)
+}
 
 /// Tools an org must name to have: every Factory user signs in to Factory
 /// with their own identity, which an admin should choose to allow, and VS
@@ -341,10 +346,17 @@ fn read_from(sources: Vec<(PathBuf, bool)>) -> Result<Raw, (String, bool)> {
 /// machine's policy (what Intune and Group Policy write), the user's policy,
 /// then the user's own. Tools may be REG_MULTI_SZ or a comma-separated REG_SZ.
 #[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(not(feature = "test-build"))]
 const REG_SOURCES: [(&str, bool); 3] = [
     ("HKLM\\SOFTWARE\\Policies\\Consus\\Launcher", true),
     ("HKCU\\SOFTWARE\\Policies\\Consus\\Launcher", true),
     ("HKCU\\Software\\Consus\\Launcher", false),
+];
+#[cfg(all(windows, feature = "test-build"))]
+const REG_SOURCES: [(&str, bool); 3] = [
+    ("HKLM\\SOFTWARE\\Policies\\Consus\\Launcher Test", true),
+    ("HKCU\\SOFTWARE\\Policies\\Consus\\Launcher Test", true),
+    ("HKCU\\Software\\Consus\\Launcher Test", false),
 ];
 
 /// One value out of `reg query <key> /v <name>` output, whose value lines
