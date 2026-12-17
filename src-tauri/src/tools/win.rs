@@ -18,12 +18,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use serde_json::Value;
+use tauri::AppHandle;
 
 use super::{
     chatgpt_catalog, chatgpt_no_catalog, claude_code_policy, helper_path, key, launch_claude_connectors, name, ours, output_within, track,
-    Running, Tool, CLINE_ICON, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, OPENCODE_ICON, PI_HELPER_NAME, PI_ICON,
+    Host, Running, Tool, CLINE_ICON, CODEX_HELPER_NAME, CODEX_NO_LIST, CODE_HELPER_NAME, HELPER_NAME, NO_FOLDER, NO_KEY, OPENCODE_ICON, PI_HELPER_NAME, PI_ICON,
 };
 use crate::models::Target;
 use crate::{chatgpt, claude_code, cline, codex, config, keychain, opencode, pi};
@@ -452,20 +452,98 @@ fn cli_command(exe: &Path) -> Command {
     }
 }
 
+/// The program a tool starts from.
+fn program(t: Tool) -> Result<PathBuf, String> {
+    match t {
+        Tool::Desktop => claude_desktop_exe(),
+        Tool::ChatGpt => app_dir(t),
+        Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline => terminal_cli(t),
+        Tool::Factory => return Err("Factory is not available on Windows yet.".into()),
+        Tool::VsCode => return Err("VS Code is opened by tools/vscode.rs.".into()),
+    }
+    .ok_or_else(|| format!("{} is not installed.", name(t)))
+}
+
+/// Writes a tool's settings, as its launch does before the tool starts, and
+/// returns its program (ChatGPT: its package's folder). Nothing is started
+/// or stopped here. Claude Desktop and ChatGPT must be closed already.
+pub fn configure(app: &dyn Host, t: Tool, models: &Value, target: &Target) -> Result<PathBuf, String> {
+    let home = env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
+    let helper_dir = app.config_dir().ok_or(NO_FOLDER)?;
+    let exe = program(t)?;
+    match t {
+        Tool::Desktop => {
+            if !claude_desktop_policy() {
+                let helper = helper_path(&helper_dir, HELPER_NAME);
+                config::write_helper(&helper)?;
+                config::write_claude_desktop(&home, &helper, models, target)?;
+            }
+        }
+        Tool::ChatGpt => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
+            config::write_helper(&helper)?;
+            let catalog = chatgpt_catalog(app, chatgpt_codex().as_deref(), models, target);
+            if let Err(miss) = catalog {
+                app.notice(key(t), &chatgpt_no_catalog(miss));
+            }
+            chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
+        }
+        Tool::Code => {
+            // Under the organization's policy the launcher writes nothing,
+            // and removes the connectors it added before the lock came.
+            let locked = claude_code_policy();
+            if !locked {
+                let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
+                config::write_helper(&helper)?;
+                claude_code::write_settings(&home, &helper, models, target)?;
+            }
+            launch_claude_connectors(app, &home, target, locked);
+        }
+        Tool::Codex => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            let profile = codex::profile_dir(&home);
+            std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+            let mut list = cli_command(&exe);
+            list.args(["debug", "models", "--bundled"]).env("CODEX_HOME", &profile).creation_flags(CREATE_NO_WINDOW);
+            let bundled = output_within(&mut list, Duration::from_secs(20)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if bundled.is_none() {
+                app.notice(key(t), CODEX_NO_LIST);
+            }
+            codex::write_config(&home, models, bundled.as_ref(), target, None)?;
+        }
+        Tool::Pi => {
+            let helper = helper_path(&helper_dir, PI_HELPER_NAME);
+            config::write_helper(&helper)?;
+            pi::write_config(&home, &helper, models, target)?;
+        }
+        Tool::OpenCode => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            // Under the organization's managed config this writes nothing.
+            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+        }
+        Tool::Cline => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            cline::write_config(&home, models, target)?;
+        }
+        // `program` has already refused these.
+        Tool::Factory | Tool::VsCode => {}
+    }
+    Ok(exe)
+}
+
 pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Result<(), String> {
     let home = env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
     // Already ours: its window stays where it is (no placement on Windows yet).
     if ours(&app, t).iter().any(|r| alive(r.pid)) {
         return Ok(());
     }
-    let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let work = claude_code::work_dir(&home);
     let console = matches!(t, Tool::Code | Tool::Codex | Tool::Pi | Tool::OpenCode | Tool::Cline);
     let mut cmd = match t {
-        Tool::Factory => return Err("Factory is not available on Windows yet.".into()),
-        Tool::VsCode => return Err("VS Code is opened by tools/vscode.rs.".into()),
+        Tool::Factory | Tool::VsCode => return program(t).map(|_| ()),
         Tool::Desktop => {
-            let exe = claude_desktop_exe().ok_or("Claude is not installed.")?;
+            let exe = program(t)?;
             if claude_desktop_policy() {
                 // Set up by the organization's policy: open it as it is. If
                 // it is already open, starting it again brings it forward.
@@ -473,29 +551,17 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
                     let _ = Command::new(exe).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                     return Ok(());
                 }
-            } else {
-                if let Some(dir) = app_dir(t) {
-                    quit_running(t, &dir)?;
-                }
-                let helper = helper_path(&helper_dir, HELPER_NAME);
-                config::write_helper(&helper)?;
-                config::write_claude_desktop(&home, &helper, models, target)?;
+            } else if let Some(dir) = app_dir(t) {
+                quit_running(t, &dir)?;
             }
+            configure(&app, t, models, target)?;
             let mut c = Command::new(exe);
             scrub(&mut c, |n| super::terminal::CLAUDE_SCRUB.matches(n));
             c
         }
         Tool::ChatGpt => {
-            let dir = app_dir(t).ok_or("ChatGPT is not installed.")?;
-            quit_running(t, &dir)?;
-            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
-            let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
-            config::write_helper(&helper)?;
-            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target);
-            if let Err(miss) = catalog {
-                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
-            }
-            chatgpt::write_config(&home, models, target, catalog.ok().as_deref(), &helper)?;
+            quit_running(t, &program(t)?)?;
+            let dir = configure(&app, t, models, target)?;
             // ChatGPT runs only when Windows starts it through its package
             // (since 26.924, started directly it stops with "The process has
             // no package identity"), and that start passes no environment:
@@ -510,34 +576,16 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             return Ok(());
         }
         Tool::Code => {
-            let exe = terminal_cli(t).ok_or("Claude Code is not installed.")?;
-            // Under the organization's policy the launcher writes nothing,
-            // and removes the connectors it added before the lock came.
-            let locked = claude_code_policy();
-            if !locked {
-                let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
-                config::write_helper(&helper)?;
-                claude_code::write_settings(&home, &helper, models, target)?;
-            }
-            launch_claude_connectors(&app, &home, target, locked);
+            let exe = configure(&app, t, models, target)?;
             let mut c = cli_command(&exe);
             scrub(&mut c, |n| super::terminal::CLAUDE_SCRUB.matches(n));
             c.env("CLAUDE_CONFIG_DIR", claude_code::profile_dir(&home));
             c
         }
         Tool::Codex => {
-            let exe = terminal_cli(t).ok_or("Codex is not installed.")?;
-            let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            let exe = configure(&app, t, models, target)?;
+            let key = keychain::get_key().ok_or(NO_KEY)?;
             let profile = codex::profile_dir(&home);
-            std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
-            let mut list = cli_command(&exe);
-            list.args(["debug", "models", "--bundled"]).env("CODEX_HOME", &profile).creation_flags(CREATE_NO_WINDOW);
-            let bundled = output_within(&mut list, Duration::from_secs(20)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            if bundled.is_none() {
-                // `key` here is the API key; the tool's key is super::key.
-                let _ = app.emit("tool-notice", json!({ "tool": super::key(t), "message": CODEX_NO_LIST }));
-            }
-            codex::write_config(&home, models, bundled.as_ref(), target, None)?;
             // One left by an earlier run holds the key it started with.
             super::connectors::stop_codex_daemon(&app, &home);
             let mut c = cli_command(&exe);
@@ -554,10 +602,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             c
         }
         Tool::Pi => {
-            let exe = terminal_cli(t).ok_or("Pi is not installed.")?;
-            let helper = helper_path(&helper_dir, PI_HELPER_NAME);
-            config::write_helper(&helper)?;
-            pi::write_config(&home, &helper, models, target)?;
+            let exe = configure(&app, t, models, target)?;
             let mut c = cli_command(&exe);
             scrub(&mut c, |n| super::terminal::PI_SCRUB.matches(n));
             c.env("PI_CODING_AGENT_DIR", pi::profile_dir(&home));
@@ -568,10 +613,8 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
         }
         // As Codex: the key from the keychain into the tool's environment.
         Tool::OpenCode => {
-            let exe = terminal_cli(t).ok_or("OpenCode is not installed.")?;
-            let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
-            // Under the organization's managed config this writes nothing.
-            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+            let exe = configure(&app, t, models, target)?;
+            let key = keychain::get_key().ok_or(NO_KEY)?;
             let mut c = cli_command(&exe);
             scrub(&mut c, |n| super::terminal::OPENCODE_SCRUB.matches(n));
             c.env("OPENCODE_CONFIG_DIR", opencode::profile_dir(&home)).env("CONSUS_API_KEY", key);
@@ -587,9 +630,8 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             c
         }
         Tool::Cline => {
-            let exe = terminal_cli(t).ok_or("Cline is not installed.")?;
-            let key = keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
-            cline::write_config(&home, models, target)?;
+            let exe = configure(&app, t, models, target)?;
+            let key = keychain::get_key().ok_or(NO_KEY)?;
             super::stop_cline_hub(&home);
             let mut c = cli_command(&exe);
             scrub(&mut c, |n| super::terminal::CLINE_SCRUB.matches(n));

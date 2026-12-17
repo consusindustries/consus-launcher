@@ -27,9 +27,11 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
-use crate::portal::{PORTAL_URL, USER_AGENT};
+use crate::build_kind::PORTAL_URL;
+use crate::tools::{Host, NO_FOLDER, NO_HOME};
+use crate::portal::USER_AGENT;
 
 /// How the portal names this tool on its approval page.
 const TOOL: &str = "launcher";
@@ -129,15 +131,15 @@ pub fn login_url(challenge: &str, device: &str) -> String {
 }
 
 /// Where signin.json lives: next to the key-helper links.
-fn meta_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join(META_FILE))
+fn meta_path(app: &dyn Host) -> Result<PathBuf, String> {
+    Ok(app.config_dir().ok_or(NO_FOLDER)?.join(META_FILE))
 }
 
 pub fn read_meta_at(path: &Path) -> Option<Meta> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
-fn remove_meta(app: &AppHandle) {
+fn remove_meta(app: &dyn Host) {
     if let Ok(p) = meta_path(app) {
         let _ = fs::remove_file(p);
     }
@@ -148,7 +150,7 @@ fn helper_files(home: &Path) -> [PathBuf; 2] {
     [home.join(".consus/key"), home.join(".consus/meta.json")]
 }
 
-fn write_meta(app: &AppHandle, m: &Meta) -> Result<(), String> {
+fn write_meta(app: &dyn Host, m: &Meta) -> Result<(), String> {
     let path = meta_path(app)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -250,7 +252,7 @@ async fn self_revoke(key: &str) -> Result<bool, String> {
 /// Puts `key` in the keychain in place of whatever was there. The sign-in
 /// key it replaces is revoked first (best effort: the portal lists what
 /// could not be), so this computer holds one working key.
-async fn store_key(app: &AppHandle, key: &str, meta: &Meta) -> Result<(), String> {
+async fn store_key(app: &dyn Host, key: &str, meta: &Meta) -> Result<(), String> {
     let previous = crate::keychain::get_key().filter(|k| k != key);
     let prev_meta = meta_path(app).ok().and_then(|p| read_meta_at(&p)).unwrap_or_default();
     crate::keychain::set_key(key)?;
@@ -339,7 +341,11 @@ pub async fn poll_signin(app: AppHandle, pending: State<'_, Pending>) -> Result<
 /// this file existed, or there is none.
 #[tauri::command]
 pub fn signin_info(app: AppHandle) -> Option<Meta> {
-    read_meta_at(&meta_path(&app).ok()?)
+    meta(&app)
+}
+
+pub fn meta(app: &dyn Host) -> Option<Meta> {
+    read_meta_at(&meta_path(app).ok()?)
 }
 
 /// Keeps a key the person pasted (already validated by the caller),
@@ -356,12 +362,16 @@ pub async fn store_pasted_key(app: AppHandle, key: String, owner: Option<String>
 /// script, the helper's files, so it is not adopted again at the next start.
 #[tauri::command]
 pub fn discard_dead_key(app: AppHandle) -> Result<(), String> {
-    let from_helper = meta_path(&app).ok().and_then(|p| read_meta_at(&p)).is_some_and(|m| m.source == "helper");
-    remove_meta(&app);
+    forget_key(&app)
+}
+
+fn forget_key(app: &dyn Host) -> Result<(), String> {
+    let from_helper = meta_path(app).ok().and_then(|p| read_meta_at(&p)).is_some_and(|m| m.source == "helper");
+    remove_meta(app);
     crate::settings::forget();
     crate::settings::forget_models();
     if from_helper {
-        if let Ok(home) = app.path().home_dir() {
+        if let Some(home) = app.home() {
             for f in helper_files(&home) {
                 let _ = fs::remove_file(f);
             }
@@ -388,16 +398,20 @@ pub fn helper_key(home: &Path, today: &str) -> Option<(String, Meta)> {
 /// keychain, with its meta. Returns the key for the caller to validate.
 #[tauri::command]
 pub fn adopt_helper_key(app: AppHandle) -> Result<Option<String>, String> {
+    adopt(&app)
+}
+
+pub fn adopt(app: &dyn Host) -> Result<Option<String>, String> {
     if crate::keychain::get_key().is_some() {
         return Ok(None);
     }
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let home = app.home().ok_or(NO_HOME)?;
     let Some((key, meta)) = helper_key(&home, &today()) else {
         return Ok(None);
     };
     crate::keychain::set_key(&key)?;
-    write_meta(&app, &meta)?;
-    crate::tools::write_helpers(&app);
+    write_meta(app, &meta)?;
+    crate::tools::write_helpers(app);
     Ok(Some(key))
 }
 
@@ -415,9 +429,13 @@ pub struct Revoked {
 /// says what happened and, when the key is still live, how to finish.
 #[tauri::command]
 pub async fn revoke_key(app: AppHandle) -> Revoked {
-    let meta = meta_path(&app).ok().and_then(|p| read_meta_at(&p)).unwrap_or_default();
+    revoke(&app).await
+}
+
+pub async fn revoke(app: &dyn Host) -> Revoked {
+    let meta = meta_path(app).ok().and_then(|p| read_meta_at(&p)).unwrap_or_default();
     let Some(key) = crate::keychain::get_key() else {
-        remove_meta(&app);
+        remove_meta(app);
         crate::settings::forget();
         return Revoked { revoked: true, message: "Signed out.".into() };
     };
@@ -433,7 +451,7 @@ pub async fn revoke_key(app: AppHandle) -> Revoked {
             message: format!("Signed out on this computer, but the key{which} could not be revoked: {e}. Revoke it in the Consus portal."),
         },
     };
-    let _ = discard_dead_key(app);
+    let _ = forget_key(app);
     outcome
 }
 
@@ -457,7 +475,7 @@ mod tests {
         assert_eq!(device_name("Eric's MacBook Air"), "Eric_s MacBook Air");
         assert_eq!(device_name(""), "unknown");
         assert_eq!(device_name(&"x".repeat(60)).len(), 48);
-        assert_eq!(login_url("abc", "Eric MBP"), "https://portal.consus.io/cli/login?v=1&challenge=abc&device=Eric%20MBP&tool=launcher");
+        assert_eq!(login_url("abc", "Eric MBP"), format!("{PORTAL_URL}/cli/login?v=1&challenge=abc&device=Eric%20MBP&tool=launcher"));
     }
 
     #[test]

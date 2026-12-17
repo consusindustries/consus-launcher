@@ -18,6 +18,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "=2.7.2", features = [] }
 
+[features]
+# A separate program for tests, pointed at test servers when it is compiled
+# (src/build_kind.rs). Never in a release.
+test-build = []
+
 [dependencies]
 tauri = { version = "=2.12.2", features = ["macos-private-api"] }
 tauri-plugin-opener = "=2.7.2"
@@ -35,6 +40,9 @@ base64 = "=0.23.1"
 # challenge (sha256) and one-time secret (32 random bytes).
 sha2 = "=0.11.1"
 getrandom = "=0.4.3"
+# Already in the tree via tauri, which finds the window's folders with it, so
+# a command without a window uses the same ones (commands.rs).
+dirs = "=7.0.0"
 
 # Both already in the tree via tauri; the clipboard for VS Code's key
 # (clipboard.rs), marked as a secret, written from Rust only.
@@ -43,7 +51,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

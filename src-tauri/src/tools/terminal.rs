@@ -2,12 +2,11 @@
 // and which inherited variables it must not see. Everything around it
 // (finding, placing, tracking the window) stays in tools.rs.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
 
 use super::*;
 use crate::models::Target;
@@ -226,19 +225,15 @@ pub(super) fn quotable(p: &Path) -> bool {
     !s.chars().any(|c| matches!(c, '"' | '$' | '`' | '\\' | '\'') || c.is_control())
 }
 
-/// Sets up Claude Code or Codex and returns the POSIX script that starts
-/// it. The tile, a new window, and the `consus` command all come here.
-pub(crate) fn session_script(host: &dyn Host, t: Tool, models: &Value, target: &Target, how: &Start) -> Result<String, String> {
-    let home = host.home().ok_or("No home folder.")?;
-    let helper_dir = host.config_dir().ok_or("No folder for the launcher's files.")?;
-    if let Some(w) = how.work {
-        if !quotable(w) {
-            return Err("This folder's name has a character the launcher cannot pass to the terminal.".into());
-        }
-    }
+/// Writes a terminal tool's settings, as its launch does before the tool
+/// starts, and returns the program. The per-tool part; nothing is started or
+/// stopped here, so a tool already open keeps running.
+pub(super) fn configure(app: &dyn Host, t: Tool, models: &Value, target: &Target) -> Result<PathBuf, String> {
+    let home = app.home().ok_or(NO_HOME)?;
+    let helper_dir = app.config_dir().ok_or(NO_FOLDER)?;
+    let cli = terminal_cli(app, t).ok_or_else(|| format!("{} is not installed.", name(t)))?;
     match t {
         Tool::Code => {
-            let cli = cli(host, "claude").ok_or("Claude Code is not installed.")?;
             // Under the organization's policy the launcher writes nothing,
             // and removes the connectors it added before the lock came;
             // the profile folder still keeps the user's own ~/.claude apart.
@@ -248,29 +243,11 @@ pub(crate) fn session_script(host: &dyn Host, t: Tool, models: &Value, target: &
                 config::write_helper(&helper)?;
                 claude_code::write_settings(&home, &helper, models, target)?;
             }
-            launch_claude_connectors(host, &home, target, locked);
-            // The settings this session starts with, which a folder's own
-            // .claude/settings.json cannot override (claude_code.rs,
-            // session_settings): under the lock, the pins alone.
-            let session = claude_code::session_settings(&helper, models, target, locked, how.person.as_deref().unwrap_or(&[]))?;
-            let session = claude_code::write_session_settings(&home, &session)?;
-            if let Some(w) = how.work {
-                fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
-            }
-            // The user's own ~/.claude is never involved: an isolated profile
-            // and a scrubbed environment.
-            let title = if how.title { " CLAUDE_CODE_DISABLE_TERMINAL_TITLE=\"1\"" } else { "" };
-            Ok(format!(
-                "{}{} export CLAUDE_CONFIG_DIR=\"{}\"{title}; {}",
-                cd(how.work),
-                scrub(&CLAUDE_SCRUB.pattern()),
-                claude_code::profile_dir(&home).display(),
-                finish(how, t, &format!("\"{}\" --settings \"{}\"", cli.display(), session.display()))
-            ))
+            launch_claude_connectors(app, &home, target, locked);
+            Ok(cli)
         }
         Tool::Codex => {
-            let cli = codex_cli(host).ok_or("Codex is not installed.")?;
-            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            keychain::get_key().ok_or(NO_KEY)?;
             let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
             let profile = codex::profile_dir(&home);
@@ -289,58 +266,132 @@ pub(crate) fn session_script(host: &dyn Host, t: Tool, models: &Value, target: &
             )
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
             if bundled.is_none() {
-                host.notice(key(t), CODEX_NO_LIST);
+                app.notice(key(t), CODEX_NO_LIST);
             }
             // Codex runs the helper for the key (codex.rs, write_config).
             codex::write_config(&home, models, bundled.as_ref(), target, Some(&helper))?;
-            // One left by an earlier run holds the key it started with.
-            super::connectors::stop_codex_daemon(host, &home);
-            if let Some(w) = how.work {
-                fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
-            }
-            // Codex names the terminal after the folder; the command's title stays.
-            let codex_title = if how.title { " -c \"tui.terminal_title=[]\"" } else { "" };
-            // Codex runs the helper itself, so the key is in no variable a
-            // folder's config could hand on, and the person's own
-            // CONSUS_API_KEY is unset for the same reason. The helper is
-            // run once first: no key, no Codex, which would start and fail
-            // every request with no reason shown.
-            Ok(format!(
-                "{}{} unset CONSUS_API_KEY; \"{}\" >/dev/null || exit 1; export PATH=\"{}:$PATH\" CODEX_HOME=\"{}\"; {}",
-                cd(how.work),
-                scrub(&CODEX_SCRUB.pattern()),
-                helper.display(),
-                bin.display(),
-                profile.display(),
-                finish(how, t, &format!("\"{}\"{codex_title}", cli.display()))
-            ))
+            Ok(cli)
         }
-        _ => Err(format!("{} has no session of this kind.", name(t))),
+        Tool::Pi => {
+            let helper = helper_path(&helper_dir, PI_HELPER_NAME);
+            config::write_helper(&helper)?;
+            pi::write_config(&home, &helper, models, target)?;
+            Ok(cli)
+        }
+        Tool::OpenCode => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            config::write_helper(&helper_path(&helper_dir, OPENCODE_HELPER_NAME))?;
+            // Under the organization's managed config this writes nothing.
+            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
+            Ok(cli)
+        }
+        Tool::Cline => {
+            keychain::get_key().ok_or(NO_KEY)?;
+            config::write_helper(&helper_path(&helper_dir, CLINE_HELPER_NAME))?;
+            cline::write_config(&home, models, target)?;
+            Ok(cli)
+        }
+        Tool::Factory => {
+            // Under the organization's lock the launcher writes nothing: the
+            // lock is the whole policy.
+            if !factory_policy() {
+                let helper = helper_path(&helper_dir, FACTORY_HELPER_NAME);
+                config::write_helper(&helper)?;
+                factory::write_config(&home, &helper, models, target)?;
+                // Where its window will start, which the check runs in.
+                let work = claude_code::work_dir(&home);
+                fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+                match factory_check(&cli, &work, &factory::profile_dir(&home), &factory::org_path(&home)) {
+                    factory::Check::Refuse => return Err(FACTORY_REFUSED.into()),
+                    factory::Check::Unknown => app.notice(key(t), FACTORY_UNSURE),
+                    factory::Check::Pass => {}
+                }
+            }
+            Ok(cli)
+        }
+        Tool::Desktop | Tool::ChatGpt | Tool::VsCode => Err(format!("{} is not a terminal tool.", name(t))),
     }
+}
+
+/// Sets up Claude Code or Codex and returns the POSIX script that starts
+/// it. The tile, a new window, and the `consus` command all come here.
+pub(crate) fn session_script(host: &dyn Host, t: Tool, models: &Value, target: &Target, how: &Start) -> Result<String, String> {
+    let home = host.home().ok_or(NO_HOME)?;
+    let helper_dir = host.config_dir().ok_or(NO_FOLDER)?;
+    if let Some(w) = how.work {
+        if !quotable(w) {
+            return Err("This folder's name has a character the launcher cannot pass to the terminal.".into());
+        }
+    }
+    if !matches!(t, Tool::Code | Tool::Codex) {
+        return Err(format!("{} has no session of this kind.", name(t)));
+    }
+    let cli = configure(host, t, models, target)?;
+    if let Some(w) = how.work {
+        fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
+    }
+    if t == Tool::Code {
+        // The settings this session starts with, which a folder's own
+        // .claude/settings.json cannot override (claude_code.rs,
+        // session_settings): under the lock, the pins alone.
+        let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
+        let session = claude_code::session_settings(&helper, models, target, claude_code_policy(), how.person.as_deref().unwrap_or(&[]))?;
+        let session = claude_code::write_session_settings(&home, &session)?;
+        // The user's own ~/.claude is never involved: an isolated profile
+        // and a scrubbed environment.
+        let title = if how.title { " CLAUDE_CODE_DISABLE_TERMINAL_TITLE=\"1\"" } else { "" };
+        return Ok(format!(
+            "{}{} export CLAUDE_CONFIG_DIR=\"{}\"{title}; {}",
+            cd(how.work),
+            scrub(&CLAUDE_SCRUB.pattern()),
+            claude_code::profile_dir(&home).display(),
+            finish(how, t, &format!("\"{}\" --settings \"{}\"", cli.display(), session.display()))
+        ));
+    }
+    // One left by an earlier run holds the key it started with.
+    super::connectors::stop_codex_daemon(host, &home);
+    let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
+    let bin = cli.parent().ok_or("Codex is not installed.")?;
+    // Codex names the terminal after the folder; the command's title stays.
+    let codex_title = if how.title { " -c \"tui.terminal_title=[]\"" } else { "" };
+    // Codex runs the helper itself, so the key is in no variable a
+    // folder's config could hand on, and the person's own
+    // CONSUS_API_KEY is unset for the same reason. The helper is
+    // run once first: no key, no Codex, which would start and fail
+    // every request with no reason shown.
+    Ok(format!(
+        "{}{} unset CONSUS_API_KEY; \"{}\" >/dev/null || exit 1; export PATH=\"{}:$PATH\" CODEX_HOME=\"{}\"; {}",
+        cd(how.work),
+        scrub(&CODEX_SCRUB.pattern()),
+        helper.display(),
+        bin.display(),
+        codex::profile_dir(&home).display(),
+        finish(how, t, &format!("\"{}\"{codex_title}", cli.display()))
+    ))
 }
 
 /// Configures a terminal tool and returns the POSIX script its Terminal
 /// window runs. The per-tool part; everything around it is shared.
 pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: &Target, person: Option<Vec<(String, String)>>) -> Result<String, String> {
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    // Both start in the same empty folder, so nothing of the user's is the
+    let home = app.home().ok_or(NO_HOME)?;
+    let helper_dir = app.config_dir().ok_or(NO_FOLDER)?;
+    // All start in the same empty folder, so nothing of the user's is the
     // project: Claude Code would read ~/.claude as project settings from home.
     let work = claude_code::work_dir(&home);
+    if matches!(t, Tool::Code | Tool::Codex) {
+        return session_script(app, t, models, target, &Start { work: Some(&work), clear: true, person, title: false });
+    }
+    let cli = configure(app, t, models, target)?;
+    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    // An npm install is a Node script; the node it was installed with (nvm,
+    // the installer's own) sits next to it.
+    let bin = cli.parent().ok_or_else(|| format!("{} is not installed.", name(t)))?;
     match t {
-        Tool::Code | Tool::Codex => session_script(app, t, models, target, &Start { work: Some(&work), clear: true, person, title: false }),
         Tool::Pi => {
-            let cli = cli(app, "pi").ok_or("Pi is not installed.")?;
-            let helper = helper_path(&helper_dir, PI_HELPER_NAME);
-            config::write_helper(&helper)?;
-            pi::write_config(&home, &helper, models, target)?;
-            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-            // pi is a Node script; the node it was installed with (nvm, the
-            // installer's own) sits next to it. The policy document's PI_
-            // switches turn off Pi's calls to pi.dev (install telemetry,
-            // update check). Not PI_OFFLINE: that also stops Pi fetching fd
-            // and ripgrep, and its find and grep tools fail without them.
-            let bin = cli.parent().ok_or("Pi is not installed.")?;
+            // The policy document's PI_ switches turn off Pi's calls to
+            // pi.dev (install telemetry, update check). Not PI_OFFLINE: that
+            // also stops Pi fetching fd and ripgrep, and its find and grep
+            // tools fail without them.
             // Values are quoted like the paths beside them; the document's
             // env values carry no quote or dollar (policy.rs checks).
             let pi_env: Vec<String> =
@@ -356,59 +407,25 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             ))
         }
         Tool::OpenCode => {
-            let cli = cli(app, "opencode").ok_or("OpenCode is not installed.")?;
-            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             let helper = helper_path(&helper_dir, OPENCODE_HELPER_NAME);
-            config::write_helper(&helper)?;
-            // Under the organization's managed config this writes nothing.
-            opencode::write_config(&home, Path::new(crate::policy::policy().opencode_lock_path()), models, target)?;
-            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-            // An npm install is a Node script; its node sits next to it.
-            let bin = cli.parent().ok_or("OpenCode is not installed.")?;
             let profile = opencode::profile_dir(&home);
             Ok(key_env_script(&work, &OPENCODE_SCRUB, "CONSUS_API_KEY", &helper, bin, "OPENCODE_CONFIG_DIR", &profile, &opencode_env(&home), &cli))
         }
         Tool::Cline => {
-            let cli = cli(app, "cline").ok_or("Cline is not installed.")?;
-            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
-            let helper = helper_path(&helper_dir, CLINE_HELPER_NAME);
-            config::write_helper(&helper)?;
-            cline::write_config(&home, models, target)?;
             // A hub left by an earlier run holds the key it started with.
             super::stop_cline_hub(&home);
-            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-            let bin = cli.parent().ok_or("Cline is not installed.")?;
+            let helper = helper_path(&helper_dir, CLINE_HELPER_NAME);
             let profile = cline::profile_dir(&home);
             // Cline's openai-compatible provider reads the key from
             // OPENAI_API_KEY when providers.json has none (cline.rs).
             Ok(key_env_script(&work, &CLINE_SCRUB, "OPENAI_API_KEY", &helper, bin, "CLINE_DIR", &profile, &cline_env(&home, target), &cli))
         }
         Tool::Factory => {
-            let cli = cli(app, "droid").ok_or("Factory is not installed.")?;
-            let bin = cli.parent().ok_or("Factory is not installed.")?;
-            let profile = factory::profile_dir(&home);
-            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-            // Under the organization's lock the launcher writes nothing and
-            // names no org-level file: the lock is the whole policy.
-            let org = if factory_policy() {
-                None
-            } else {
-                let helper = helper_path(&helper_dir, FACTORY_HELPER_NAME);
-                config::write_helper(&helper)?;
-                factory::write_config(&home, &helper, models, target)?;
-                let org = factory::org_path(&home);
-                match factory_check(&cli, &work, &profile, &org) {
-                    factory::Check::Refuse => return Err(FACTORY_REFUSED.into()),
-                    factory::Check::Unknown => {
-                        let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": FACTORY_UNSURE }));
-                    }
-                    factory::Check::Pass => {}
-                }
-                Some(org)
-            };
-            Ok(factory_script(&work, &profile, org.as_deref(), bin, &cli))
+            // Under the organization's lock no org-level file is named.
+            let org = (!factory_policy()).then(|| factory::org_path(&home));
+            Ok(factory_script(&work, &factory::profile_dir(&home), org.as_deref(), bin, &cli))
         }
-        Tool::Desktop | Tool::ChatGpt | Tool::VsCode => Err(format!("{} is not a terminal tool.", name(t))),
+        Tool::Code | Tool::Codex | Tool::Desktop | Tool::ChatGpt | Tool::VsCode => Err(format!("{} has no script of this kind.", name(t))),
     }
 }
 
