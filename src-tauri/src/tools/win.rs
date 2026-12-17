@@ -537,7 +537,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
                 // `key` here is the API key; the tool's key is super::key.
                 let _ = app.emit("tool-notice", json!({ "tool": super::key(t), "message": CODEX_NO_LIST }));
             }
-            codex::write_config(&home, models, bundled.as_ref(), target)?;
+            codex::write_config(&home, models, bundled.as_ref(), target, None)?;
             // One left by an earlier run holds the key it started with.
             super::connectors::stop_codex_daemon(&app, &home);
             let mut c = cli_command(&exe);

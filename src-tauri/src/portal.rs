@@ -50,14 +50,21 @@ fn client() -> &'static reqwest::Client {
 
 #[tauri::command]
 pub async fn validate_key(key: String) -> Result<ConnectResult, ConnectError> {
-    let endpoint = settings::endpoint_for(&key).map_err(|message| ConnectError::Rejected { message })?;
-    let resp = client()
-        .get(format!("{endpoint}/v1/models"))
-        .header("x-api-key", key)
-        .header("accept", "application/json")
-        .send()
-        .await
-        .map_err(network)?;
+    let (models, email) = fetch_models(&key, None).await?;
+    let model_count = models.as_array().map(|a| a.len()).unwrap_or(0);
+    Ok(ConnectResult { models, model_count, email })
+}
+
+/// The key's models from the gateway (GET /v1/models), and the email it
+/// names. Saved for the `consus` command (settings::save_models). `limit`
+/// shortens the client's own 15 seconds.
+pub async fn fetch_models(key: &str, limit: Option<std::time::Duration>) -> Result<(Value, Option<String>), ConnectError> {
+    let endpoint = settings::endpoint_for(key).map_err(|message| ConnectError::Rejected { message })?;
+    let mut req = client().get(format!("{endpoint}/v1/models")).header("x-api-key", key).header("accept", "application/json");
+    if let Some(limit) = limit {
+        req = req.timeout(limit);
+    }
+    let resp = req.send().await.map_err(network)?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -79,17 +86,12 @@ pub async fn validate_key(key: String) -> Result<ConnectResult, ConnectError> {
         .get("data")
         .cloned()
         .unwrap_or(serde_json::Value::Array(vec![]));
-    let model_count = models.as_array().map(|a| a.len()).unwrap_or(0);
     let email = body
         .get("email")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-
-    Ok(ConnectResult {
-        models,
-        model_count,
-        email,
-    })
+    settings::save_models(key, &models);
+    Ok((models, email))
 }
 
 /// What a read of the org's document came to.
@@ -118,11 +120,14 @@ fn outcome(status: u16, etag: Option<String>, body: Option<&Value>) -> Result<Fe
 }
 
 /// GET /v1/me/device-policy with the key, sending the cached ETag.
-async fn fetch_device_policy(key: &str, endpoint: &str, etag: Option<&str>) -> Result<Fetched, String> {
+async fn fetch_device_policy(key: &str, endpoint: &str, etag: Option<&str>, limit: Option<std::time::Duration>) -> Result<Fetched, String> {
     let mut req = client()
         .get(format!("{endpoint}/v1/me/device-policy"))
         .header("x-api-key", key)
         .header("accept", "application/json");
+    if let Some(limit) = limit {
+        req = req.timeout(limit);
+    }
     if let Some(etag) = etag {
         req = req.header("if-none-match", etag);
     }
@@ -138,31 +143,42 @@ async fn fetch_device_policy(key: &str, endpoint: &str, etag: Option<&str>) -> R
 /// loses the settings the launcher wrote for it, as at startup.
 #[tauri::command]
 pub async fn sync_device_policy(app: AppHandle, key: String) -> bool {
-    let mut changed = settings::forget_other_key(&key);
-    // No endpoint means device management's settings are unreadable or
-    // invalid, which already hides every tool.
-    if let Ok(endpoint) = settings::endpoint() {
-        let etag = settings::cached().and_then(|c| c.etag);
-        let fetched = fetch_device_policy(&key, &endpoint, etag.as_deref()).await;
-        // The key may have been replaced, or signed out, while this read was
-        // out; its answer is then not this machine's any more.
-        if crate::keychain::get_key().as_deref() != Some(key.as_str()) {
-            return changed;
-        }
-        match fetched {
-            Ok(Fetched::Document(document, etag)) => {
-                let key_hash = settings::key_hash(&key);
-                changed |= settings::store(Cached { document, etag, fetched_from: endpoint, key_hash });
-            }
-            Ok(Fetched::None) => changed |= settings::forget(),
-            Ok(Fetched::Unchanged) => {}
-            Err(e) => eprintln!("{e}"),
-        }
+    let (changed, error) = refresh_device_policy(&key, None).await;
+    if let Some(e) = error {
+        eprintln!("{e}");
     }
     if changed {
         std::thread::spawn(move || crate::tools::remove_turned_off(&app));
     }
     changed
+}
+
+/// sync_device_policy's read, for the launcher and the `consus` command:
+/// whether the settings changed, and why the read failed if it did. A
+/// failed read keeps the cached copy.
+pub async fn refresh_device_policy(key: &str, limit: Option<std::time::Duration>) -> (bool, Option<String>) {
+    let mut changed = settings::forget_other_key(key);
+    // No endpoint means device management's settings are unreadable or
+    // invalid, which already hides every tool.
+    if let Ok(endpoint) = settings::endpoint() {
+        let etag = settings::cached().and_then(|c| c.etag);
+        let fetched = fetch_device_policy(key, &endpoint, etag.as_deref(), limit).await;
+        // The key may have been replaced, or signed out, while this read was
+        // out; its answer is then not this machine's any more.
+        if crate::keychain::get_key().as_deref() != Some(key) {
+            return (changed, None);
+        }
+        match fetched {
+            Ok(Fetched::Document(document, etag)) => {
+                let key_hash = settings::key_hash(key);
+                changed |= settings::store(Cached { document, etag, fetched_from: endpoint, key_hash });
+            }
+            Ok(Fetched::None) => changed |= settings::forget(),
+            Ok(Fetched::Unchanged) => {}
+            Err(e) => return (changed, Some(e)),
+        }
+    }
+    (changed, None)
 }
 
 /// Where the portal says which launcher is newest: a static file anyone can

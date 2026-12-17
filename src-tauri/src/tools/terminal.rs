@@ -188,40 +188,88 @@ fn key_env_script(work: &Path, scrub_with: &Scrub, key_var: &str, helper: &Path,
     )
 }
 
-/// Configures a terminal tool and returns the POSIX script its Terminal
-/// window runs. The per-tool part; everything around it is shared.
-pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: &Target) -> Result<String, String> {
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    // Both start in the same empty folder, so nothing of the user's is the
-    // project: Claude Code would read ~/.claude as project settings from home.
-    let work = claude_code::work_dir(&home);
+/// How a Claude Code or Codex session starts: from the tile, in a new
+/// window from the tile, or from the `consus` command in the person's own
+/// terminal (command.rs). The setup is the same for all three.
+pub(crate) struct Start<'a> {
+    /// The folder it starts in: ~/Consus for the tile, the folder picked for
+    /// a new window; None for the command, which starts where the person is.
+    pub work: Option<&'a Path>,
+    /// The tile's windows are cleared first; the person's own terminal is not.
+    pub clear: bool,
+    /// The values of claude_code::PERSON_ENV in the person's environment,
+    /// pinned in Claude Code's session file; None leaves them out.
+    pub person: Option<Vec<(String, String)>>,
+    /// The terminal's title says Consus and the tool, and the tool leaves it
+    /// (the command's; the tile's window is the launcher's own).
+    pub title: bool,
+}
+
+/// `cd` into the work folder, when there is one.
+fn cd(work: Option<&Path>) -> String {
+    work.map(|w| format!("cd \"{}\" || exit 1; ", w.display())).unwrap_or_default()
+}
+
+/// The end of a session's script: clear, the title, and the tool with the
+/// person's own arguments ("$@": none from Terminal).
+fn finish(how: &Start, t: Tool, exec: &str) -> String {
+    let clear = if how.clear { "clear; " } else { "" };
+    let title = if how.title { format!("[ -t 1 ] && printf \"\\033]0;%s\\007\" \"Consus · {}\"; ", name(t)) } else { String::new() };
+    format!("{clear}{title}exec {exec} \"$@\"")
+}
+
+/// A path the session script names in double quotes. A folder picked for a
+/// new window can be named anything; one these quotes cannot carry is
+/// refused, never escaped.
+pub(super) fn quotable(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    !s.chars().any(|c| matches!(c, '"' | '$' | '`' | '\\' | '\'') || c.is_control())
+}
+
+/// Sets up Claude Code or Codex and returns the POSIX script that starts
+/// it. The tile, a new window, and the `consus` command all come here.
+pub(crate) fn session_script(host: &dyn Host, t: Tool, models: &Value, target: &Target, how: &Start) -> Result<String, String> {
+    let home = host.home().ok_or("No home folder.")?;
+    let helper_dir = host.config_dir().ok_or("No folder for the launcher's files.")?;
+    if let Some(w) = how.work {
+        if !quotable(w) {
+            return Err("This folder's name has a character the launcher cannot pass to the terminal.".into());
+        }
+    }
     match t {
         Tool::Code => {
-            let cli = cli(app, "claude").ok_or("Claude Code is not installed.")?;
+            let cli = cli(host, "claude").ok_or("Claude Code is not installed.")?;
             // Under the organization's policy the launcher writes nothing,
             // and removes the connectors it added before the lock came;
             // the profile folder still keeps the user's own ~/.claude apart.
             let locked = claude_code_policy();
+            let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
             if !locked {
-                let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
                 config::write_helper(&helper)?;
                 claude_code::write_settings(&home, &helper, models, target)?;
             }
-            launch_claude_connectors(app, &home, target, locked);
-            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            launch_claude_connectors(host, &home, target, locked);
+            // The settings this session starts with, which a folder's own
+            // .claude/settings.json cannot override (claude_code.rs,
+            // session_settings): under the lock, the pins alone.
+            let session = claude_code::session_settings(&helper, models, target, locked, how.person.as_deref().unwrap_or(&[]))?;
+            let session = claude_code::write_session_settings(&home, &session)?;
+            if let Some(w) = how.work {
+                fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
+            }
             // The user's own ~/.claude is never involved: an isolated profile
             // and a scrubbed environment.
+            let title = if how.title { " CLAUDE_CODE_DISABLE_TERMINAL_TITLE=\"1\"" } else { "" };
             Ok(format!(
-                "cd \"{}\" || exit 1; {} export CLAUDE_CONFIG_DIR=\"{}\"; clear; exec \"{}\"",
-                work.display(),
+                "{}{} export CLAUDE_CONFIG_DIR=\"{}\"{title}; {}",
+                cd(how.work),
                 scrub(&CLAUDE_SCRUB.pattern()),
                 claude_code::profile_dir(&home).display(),
-                cli.display()
+                finish(how, t, &format!("\"{}\" --settings \"{}\"", cli.display(), session.display()))
             ))
         }
         Tool::Codex => {
-            let cli = codex_cli(app).ok_or("Codex is not installed.")?;
+            let cli = codex_cli(host).ok_or("Codex is not installed.")?;
             keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
@@ -241,30 +289,46 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             )
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
             if bundled.is_none() {
-                let _ = app.emit(
-                    "tool-notice",
-                    json!({ "tool": key(t), "message": CODEX_NO_LIST }),
-                );
+                host.notice(key(t), CODEX_NO_LIST);
             }
-            codex::write_config(&home, models, bundled.as_ref(), target)?;
+            // Codex runs the helper for the key (codex.rs, write_config).
+            codex::write_config(&home, models, bundled.as_ref(), target, Some(&helper))?;
             // One left by an earlier run holds the key it started with.
-            super::connectors::stop_codex_daemon(app, &home);
-            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-            // Codex reads the key from CONSUS_API_KEY (env_http_headers), so
-            // the script fetches it from the keychain helper into Codex's
-            // environment only; the template's shell_environment_policy
-            // keeps CONSUS_* out of every command the agent runs. No key, no
-            // Codex: it would start and fail every request with no reason shown.
+            super::connectors::stop_codex_daemon(host, &home);
+            if let Some(w) = how.work {
+                fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
+            }
+            // Codex names the terminal after the folder; the command's title stays.
+            let codex_title = if how.title { " -c \"tui.terminal_title=[]\"" } else { "" };
+            // Codex runs the helper itself, so the key is in no variable a
+            // folder's config could hand on, and the person's own
+            // CONSUS_API_KEY is unset for the same reason. The helper is
+            // run once first: no key, no Codex, which would start and fail
+            // every request with no reason shown.
             Ok(format!(
-                "cd \"{}\" || exit 1; {} CONSUS_API_KEY=\"$(\"{}\")\" || exit 1; export PATH=\"{}:$PATH\" CONSUS_API_KEY CODEX_HOME=\"{}\"; clear; exec \"{}\"",
-                work.display(),
+                "{}{} unset CONSUS_API_KEY; \"{}\" >/dev/null || exit 1; export PATH=\"{}:$PATH\" CODEX_HOME=\"{}\"; {}",
+                cd(how.work),
                 scrub(&CODEX_SCRUB.pattern()),
                 helper.display(),
                 bin.display(),
                 profile.display(),
-                cli.display()
+                finish(how, t, &format!("\"{}\"{codex_title}", cli.display()))
             ))
         }
+        _ => Err(format!("{} has no session of this kind.", name(t))),
+    }
+}
+
+/// Configures a terminal tool and returns the POSIX script its Terminal
+/// window runs. The per-tool part; everything around it is shared.
+pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: &Target, person: Option<Vec<(String, String)>>) -> Result<String, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    // Both start in the same empty folder, so nothing of the user's is the
+    // project: Claude Code would read ~/.claude as project settings from home.
+    let work = claude_code::work_dir(&home);
+    match t {
+        Tool::Code | Tool::Codex => session_script(app, t, models, target, &Start { work: Some(&work), clear: true, person, title: false }),
         Tool::Pi => {
             let cli = cli(app, "pi").ok_or("Pi is not installed.")?;
             let helper = helper_path(&helper_dir, PI_HELPER_NAME);
@@ -351,6 +415,72 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A home with a stand-in `claude`, as the command or a tile sees it.
+    struct FakeHost(PathBuf);
+    impl Host for FakeHost {
+        fn home(&self) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+        fn config_dir(&self) -> Option<PathBuf> {
+            Some(self.0.join("conf"))
+        }
+        fn notice(&self, _tool: &str, _message: &str) {}
+    }
+
+    #[test]
+    fn a_folder_name_the_script_cannot_quote_is_refused() {
+        for ok in ["/Users/x/src/my project", "/Users/x/Документы", "/Users/x/a&b;c"] {
+            assert!(quotable(Path::new(ok)), "{ok}");
+        }
+        for bad in ["/Users/x/a\"b", "/Users/x/$(id)", "/Users/x/`id`", "/Users/x/a\\b", "/Users/x/it's", "/Users/x/a\nb"] {
+            assert!(!quotable(Path::new(bad)), "{bad}");
+        }
+        let home = std::env::temp_dir().join(format!("consus-launcher-quote-{}", std::process::id()));
+        let how = Start { work: Some(Path::new("/tmp/$(id)")), clear: true, person: None, title: false };
+        let err = session_script(&FakeHost(home), Tool::Code, &json!([]), &Target::default(), &how).unwrap_err();
+        assert!(err.contains("cannot pass"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_codes_script_starts_with_the_session_file_where_it_is_asked_to() {
+        if claude_code_policy() {
+            return; // this Mac has the organization's lock; the script differs
+        }
+        let home = std::env::temp_dir().join(format!("consus-launcher-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::write(home.join(".local/bin/claude"), "").unwrap();
+        let models = json!([{ "id": "consus/claude-opus-5-5:itar" }]);
+        let host = FakeHost(home.clone());
+        let p = |s: &Path| s.display().to_string();
+        let profile = claude_code::profile_dir(&home);
+
+        // The command: where the person is, their arguments, a title, no clear.
+        let person = Some(claude_code::person_pins(|_| None));
+        let cmd = session_script(&host, Tool::Code, &models, &Target::default(), &Start { work: None, clear: false, person, title: true }).unwrap();
+        assert!(cmd.starts_with("for v in $(env | grep -oE \"^((CLAUDE|ANTHROPIC)[A-Za-z0-9_]*)=\""), "no cd: {cmd}");
+        assert!(cmd.contains(&format!(" export CLAUDE_CONFIG_DIR=\"{}\" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=\"1\"; ", p(&profile))), "{cmd}");
+        assert!(cmd.contains("[ -t 1 ] && printf \"\\033]0;%s\\007\" \"Consus · Claude Code\"; "), "{cmd}");
+        let session = cmd.split("--settings \"").nth(1).and_then(|r| r.split('"').next()).map(PathBuf::from).unwrap();
+        assert!(session.starts_with(profile.join("consus-sessions")) && session.is_file(), "{}", session.display());
+        assert!(cmd.ends_with(&format!("exec \"{}\" --settings \"{}\" \"$@\"", p(&home.join(".local/bin/claude")), p(&session))), "{cmd}");
+        assert!(!cmd.contains("clear;") && !cmd.contains('\''), "{cmd}");
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&session).unwrap()).unwrap();
+        assert_eq!(doc["env"]["HTTPS_PROXY"], "", "the command pins the person's proxy variables");
+
+        // The tile: ~/Consus, cleared, no title of its own, nothing from "$@".
+        let work = claude_code::work_dir(&home);
+        let tile = session_script(&host, Tool::Code, &models, &Target::default(), &Start { work: Some(&work), clear: true, person: None, title: false }).unwrap();
+        assert!(tile.starts_with(&format!("cd \"{}\" || exit 1; ", p(&work))), "{tile}");
+        assert!(tile.contains("; clear; exec ") && !tile.contains("printf") && !tile.contains("DISABLE_TERMINAL_TITLE"), "{tile}");
+        let tile_session = tile.split("--settings \"").nth(1).and_then(|r| r.split('"').next()).map(PathBuf::from).unwrap();
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&tile_session).unwrap()).unwrap();
+        assert!(doc["env"].get("HTTPS_PROXY").is_none(), "without the person's values, none are pinned");
+        assert_eq!(doc["env"]["CLAUDE_CODE_USE_BEDROCK"], "0");
+        let _ = fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn scrub_names_are_plain_identifiers_so_the_pattern_needs_no_escaping() {

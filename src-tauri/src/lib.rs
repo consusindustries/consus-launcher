@@ -33,10 +33,21 @@ fn helper_mode() -> Option<bool> {
     }
 }
 
+/// Run as `consus` (macOS): the command, in the person's terminal, with no
+/// window (tools/command.rs).
+fn command_mode() -> bool {
+    cfg!(target_os = "macos")
+        && std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().and_then(|n| n.to_str()) == Some("consus"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(json) = helper_mode() {
         std::process::exit(keychain::print_helper(json));
+    }
+    #[cfg(target_os = "macos")]
+    if command_mode() {
+        std::process::exit(tools::command::main());
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -57,6 +68,7 @@ pub fn run() {
                 if keychain::get_key().is_some() {
                     tools::write_helpers(&handle);
                 }
+                tools::set_up_command(&handle);
             });
             Ok(())
         })
@@ -79,6 +91,8 @@ pub fn run() {
             tools::detect_tools,
             tools::connector_notices,
             tools::launch_tool,
+            tools::launch_tool_in_folder,
+            tools::consus_command_status,
             tools::remove_tool_configs,
             tools::vscode::vscode_copy_key,
         ])

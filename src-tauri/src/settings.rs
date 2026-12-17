@@ -647,6 +647,41 @@ static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// startup, before anything reads the settings.
 pub fn init(config_dir: PathBuf) {
     let _ = CACHE_PATH.set(config_dir.join(CACHE_FILE));
+    let _ = MODELS_PATH.set(config_dir.join(MODELS_FILE));
+}
+
+/// The key's model list as the gateway last gave it, for the `consus`
+/// command when the gateway cannot be reached. The models' names and limits,
+/// nothing secret; tied to the key it was read with, like the document.
+const MODELS_FILE: &str = "models.json";
+static MODELS_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+#[derive(Serialize, Deserialize)]
+struct SavedModels {
+    key_hash: String,
+    models: Value,
+}
+
+/// Saves the list just read with `key`. Best effort.
+pub fn save_models(key: &str, models: &Value) {
+    if let Some(path) = MODELS_PATH.get() {
+        if let Err(e) = write_json_atomically(path, &SavedModels { key_hash: key_hash(key), models: models.clone() }) {
+            eprintln!("models: could not save ({e})");
+        }
+    }
+}
+
+/// The last list read with `key`, if any.
+pub fn saved_models(key: &str) -> Option<Value> {
+    let text = fs::read_to_string(MODELS_PATH.get()?).ok()?;
+    serde_json::from_str::<SavedModels>(&text).ok().filter(|s| s.key_hash == key_hash(key) && s.models.is_array()).map(|s| s.models)
+}
+
+/// At sign out.
+pub fn forget_models() {
+    if let Some(path) = MODELS_PATH.get() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// The first 16 hex characters of the key's SHA-256: enough to tell keys
@@ -675,14 +710,58 @@ fn read_cache(path: &Path, key: Option<&str>) -> Option<Cached> {
 }
 
 /// A temp file renamed over `path`, so an interrupted write never leaves
-/// half a file: the cache here, the connector record in custom.rs.
+/// half a file: the cache here, the connector record in custom.rs, the
+/// tools' settings files. A reader sees the old file or the new one.
 pub fn write_json_atomically(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_atomically(path, &(text + "\n"))
+}
+
+/// A tool's settings file, written whole on macOS (write_atomically), where
+/// sessions started together (the `consus` command) read it while another
+/// writes it. On Windows, written in place as before: there a rename over
+/// a file another program has open can fail where a write does not.
+pub fn write_settings_file(path: &Path, text: &str) -> Result<(), String> {
+    if cfg!(windows) {
+        return fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    write_atomically(path, text)
+}
+
+/// The same for JSON, as write_json_atomically lays it out.
+pub fn write_json_settings_file(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_settings_file(path, &(text + "\n"))
+}
+
+/// write_json_atomically's write, for any text. The temp file's name is this
+/// process's and this write's own, so writers in several processes at once
+/// (the `consus` command, started ten times together) never write into one
+/// another's temp file; the last rename wins whole.
+pub fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text + "\n").and_then(|_| fs::rename(&tmp, path)).map_err(|e| {
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    // Owner-only while it is written; then the permissions the file had,
+    // so a person's own chmod stays.
+    let kept = fs::metadata(path).map(|m| m.permissions()).ok();
+    let write = || {
+        use std::io::Write as _;
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        o.open(&tmp)?.write_all(text.as_bytes())?;
+        if let Some(p) = kept.clone() {
+            fs::set_permissions(&tmp, p)?;
+        }
+        fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
     })

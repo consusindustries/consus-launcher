@@ -359,6 +359,7 @@ pub fn discard_dead_key(app: AppHandle) -> Result<(), String> {
     let from_helper = meta_path(&app).ok().and_then(|p| read_meta_at(&p)).is_some_and(|m| m.source == "helper");
     remove_meta(&app);
     crate::settings::forget();
+    crate::settings::forget_models();
     if from_helper {
         if let Ok(home) = app.path().home_dir() {
             for f in helper_files(&home) {

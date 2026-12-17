@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 /// The `claude` the launcher runs for `claude mcp`, ready for arguments.
 #[cfg(windows)]
-fn claude_command(_app: &AppHandle) -> Option<Command> {
+fn claude_command(_app: &dyn Host) -> Option<Command> {
     win::claude_command()
 }
 
@@ -17,7 +17,7 @@ fn claude_command(_app: &AppHandle) -> Option<Command> {
 /// npm install is a Node script; its node sits next to it, and an app
 /// started from Finder has no node on its PATH.
 #[cfg(not(windows))]
-fn claude_command(app: &AppHandle) -> Option<Command> {
+fn claude_command(app: &dyn Host) -> Option<Command> {
     let cli = cli(app, "claude")?;
     let mut c = Command::new(&cli);
     if let Some(bin) = cli.parent() {
@@ -32,18 +32,18 @@ fn claude_command(app: &AppHandle) -> Option<Command> {
 /// could end the quoting and run a command; there the script runs with
 /// `node` directly (win.rs). Elsewhere `claude` already runs without one.
 #[cfg(windows)]
-fn claude_command_direct(_app: &AppHandle) -> Result<Command, String> {
+fn claude_command_direct(_app: &dyn Host) -> Result<Command, String> {
     win::claude_command_direct()
 }
 
 #[cfg(not(windows))]
-fn claude_command_direct(app: &AppHandle) -> Result<Command, String> {
+fn claude_command_direct(app: &dyn Host) -> Result<Command, String> {
     claude_command(app).ok_or_else(|| "Claude Code was not found.".to_string())
 }
 
 /// How `claude mcp` runs from the app: `true` for a run that must not go
 /// through a shell.
-fn claude_runs(app: &AppHandle) -> impl Fn(bool) -> Result<Command, String> + '_ {
+fn claude_runs(app: &dyn Host) -> impl Fn(bool) -> Result<Command, String> + '_ {
     move |direct| if direct { claude_command_direct(app) } else { claude_command(app).ok_or_else(|| CONNECTORS_NOT_SET.to_string()) }
 }
 
@@ -73,7 +73,7 @@ pub(super) fn node_and_script(cmd: &Path, path_dirs: &[PathBuf]) -> Option<(Path
 /// the app keeps its tokens. An npm install is a Node script; its node sits
 /// next to it.
 #[cfg(not(windows))]
-fn codex_command(app: &AppHandle, t: Tool) -> Option<Command> {
+fn codex_command(app: &dyn Host, t: Tool) -> Option<Command> {
     let inside = || super::bundled_codex(&super::app_path(app, &super::app_spec(Tool::ChatGpt)?)?);
     let cli = if t == Tool::ChatGpt { inside().or_else(|| codex_cli(app)) } else { codex_cli(app) }?;
     let mut c = Command::new(&cli);
@@ -84,7 +84,7 @@ fn codex_command(app: &AppHandle, t: Tool) -> Option<Command> {
 }
 
 #[cfg(windows)]
-fn codex_command(_app: &AppHandle, _t: Tool) -> Option<Command> {
+fn codex_command(_app: &dyn Host, _t: Tool) -> Option<Command> {
     win::codex_command()
 }
 
@@ -112,7 +112,7 @@ fn codex_command(_app: &AppHandle, _t: Tool) -> Option<Command> {
 /// A server the org removes while signed in keeps its tokens until then.
 /// Names come from the record, which holds only strict names
 /// (custom::Record::load).
-pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
+pub(super) fn codex_logout(app: &dyn Host, home: &Path, t: Tool) {
     match t {
         Tool::Codex => {
             // First: it holds the key and the signed-in connectors.
@@ -133,7 +133,7 @@ pub(super) fn codex_logout(app: &AppHandle, home: &Path, t: Tool) {
 /// which keeps the key it was started with and which the next window would
 /// join (codex.rs, the daemon). Before each Codex launch and at sign out.
 /// Never the one of the person's own `~/.codex`.
-pub(super) fn stop_codex_daemon(app: &AppHandle, home: &Path) {
+pub(super) fn stop_codex_daemon(app: &dyn Host, home: &Path) {
     if !codex::has_daemon(home) {
         return;
     }
@@ -166,7 +166,7 @@ const LOGOUT_RUNS: [&[&str]; 2] = [&[], &["-c", "features.secret_auth_storage=tr
 /// Runs `codex mcp logout` for each name recorded under `id`, with
 /// `CODEX_HOME` set to `codex_home`, or unset for Codex's default
 /// `~/.codex`. False when there were names and no `codex` to run.
-fn logout_each(app: &AppHandle, home: &Path, t: Tool, id: &str, codex_home: Option<&Path>) -> bool {
+fn logout_each(app: &dyn Host, home: &Path, t: Tool, id: &str, codex_home: Option<&Path>) -> bool {
     let Some(record) = custom::record_path() else {
         return true;
     };
@@ -328,16 +328,16 @@ fn sync_steps(
 /// sync_claude_connectors for a Claude Code launch: the org's connectors, or
 /// none under the org's lock, which carries its own (and the launcher then
 /// also takes back the deny rules it wrote before). A failure is a notice.
-pub(super) fn launch_claude_connectors(app: &AppHandle, home: &Path, target: &Target, locked: bool) {
+pub(super) fn launch_claude_connectors(app: &dyn Host, home: &Path, target: &Target, locked: bool) {
     let wanted = if locked { Vec::new() } else { claude_code::connector_servers(target) };
     let removed = if locked { claude_code::remove_connector_rules(home) } else { Ok(()) };
     if let Err(e) = removed.and(sync_claude_connectors(&claude_runs(app), home, &wanted)) {
-        let _ = app.emit("tool-notice", json!({ "tool": key(Tool::Code), "message": e }));
+        app.notice(key(Tool::Code), &e);
     }
 }
 
 /// Claude Code turned off by the org: the launcher's servers go.
-pub(super) fn remove_claude_connectors(app: &AppHandle, home: &Path) -> Result<(), String> {
+pub(super) fn remove_claude_connectors(app: &dyn Host, home: &Path) -> Result<(), String> {
     sync_claude_connectors(&claude_runs(app), home, &[])
 }
 
@@ -345,7 +345,7 @@ pub(super) fn remove_claude_connectors(app: &AppHandle, home: &Path) -> Result<(
 /// (custom::sign_out keeps the names unless Claude Code is seen to hold none
 /// of them, so a state file that could not be read leaves nothing behind
 /// that the launcher would forget).
-pub(super) fn sign_out_connectors(app: &AppHandle, home: &Path) -> Result<(), String> {
+pub(super) fn sign_out_connectors(app: &dyn Host, home: &Path) -> Result<(), String> {
     let removed = remove_claude_connectors(app, home);
     let recorded = custom::record_path().map_or(Ok(()), |p| custom::sign_out(p, removed.is_ok() && none_held(home, p)));
     removed.and(recorded)
