@@ -33,6 +33,7 @@
 // which the portal's deployment page generates.
 
 use serde_json::{json, Map, Value};
+use sha2::Digest as _;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,7 +49,7 @@ pub const WORK_DIR: &str = "Consus";
 // has one, else these, else anything but Sonnet 5.
 const BACKGROUND_PREFERENCE: [&str; 3] = ["claude-haiku-4-5", "claude-sonnet-4-5", "claude-sonnet-4-6"];
 
-const OWNED_TOP: [&str; 4] = ["apiKeyHelper", "skipWebFetchPreflight", "model", "availableModels"];
+const OWNED_TOP: [&str; 5] = ["apiKeyHelper", "skipWebFetchPreflight", "model", "availableModels", "modelPicker"];
 const OWNED_ENV: [&str; 13] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -155,6 +156,7 @@ fn owned(
     top.insert("apiKeyHelper".into(), json!(crate::config::helper_shell(helper)));
     top.insert("model".into(), json!(main.id));
     top.insert("availableModels".into(), json!(shown.iter().map(|m| &m.id).collect::<Vec<_>>()));
+    top.insert("modelPicker".into(), model_picker(&shown, models_json, t));
 
     let mut env = policy.claude_code_env_static();
     env.insert("ANTHROPIC_BASE_URL".into(), json!(t.endpoint));
@@ -176,6 +178,24 @@ fn owned(
         env.insert("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), json!(w.to_string()));
     }
     Some((top, env))
+}
+
+/// The /model menu (Claude Code 2.1.242 and later; earlier versions ignore
+/// the key): one row per model, in the org's order, named as the gateway
+/// names it, with the level beside it. `behavesAs` (2.1.257) tells Claude
+/// Code which model a level id is, for what it knows about that model.
+/// Only the user, managed and --settings sources are read for it, so a
+/// project cannot change the menu.
+fn model_picker(shown: &[&models::ClaudeModel], models_json: &Value, t: &Target) -> Value {
+    let tag = t.tag();
+    let options: Vec<Value> = shown
+        .iter()
+        .map(|m| {
+            let label = models::row(models_json, &m.id).map_or_else(|| m.base.clone(), |r| models::detail(r).name);
+            json!({ "model": m.id, "label": label, "description": tag, "behavesAs": m.base })
+        })
+        .collect();
+    json!({ "replaceBuiltInOptions": true, "options": options })
 }
 
 /// Removes the launcher's paths under `sandbox`, pruning objects that are
@@ -245,9 +265,28 @@ pub fn no_models(models_json: &Value, t: &Target) -> Option<String> {
     models::claude_models(models_json, t).is_empty().then(|| no_models_message(t))
 }
 
-pub fn write_settings(home: &Path, helper: &Path, models_json: &Value, t: &Target) -> Result<(), String> {
+/// The launcher's settings for one launch: the top-level keys, env, the
+/// permissions.deny rules and the sandbox keys.
+struct Ours {
+    top: Map<String, Value>,
+    env: Map<String, Value>,
+    deny: Vec<String>,
+    sandbox: Option<Value>,
+}
+
+fn ours(helper: &Path, models_json: &Value, t: &Target) -> Result<Ours, String> {
     let list = models::claude_models(models_json, t);
     let (top, env) = owned(helper, &list, models_json, t).ok_or_else(|| no_models_message(t))?;
+    let policy = crate::policy::policy();
+    let (_, mut deny, sandbox) = policy.claude_code_variant(t.web_access);
+    // A connector's write tools, refused as a second layer: the server-side
+    // grant (Slack: the app's scopes) is the control.
+    deny.extend(t.connectors.iter().flat_map(|c| policy.connector_deny(&c.kind)));
+    Ok(Ours { top, env, deny, sandbox })
+}
+
+pub fn write_settings(home: &Path, helper: &Path, models_json: &Value, t: &Target) -> Result<(), String> {
+    let Ours { top, env, deny, sandbox } = ours(helper, models_json, t)?;
 
     let path = settings_path(home);
     fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
@@ -266,17 +305,119 @@ pub fn write_settings(home: &Path, helper: &Path, models_json: &Value, t: &Targe
     }
     env_obj.extend(env);
 
-    let policy = crate::policy::policy();
-    let (_, mut deny, sandbox) = policy.claude_code_variant(t.web_access);
-    // A connector's write tools, refused as a second layer: the server-side
-    // grant (Slack: the app's scopes) is the control.
-    deny.extend(t.connectors.iter().flat_map(|c| policy.connector_deny(&c.kind)));
     let deny: Vec<&str> = deny.iter().map(String::as_str).collect();
     set_deny(&mut doc, &deny).map_err(|e| format!("{}: {e}", path.display()))?;
     set_sandbox(&mut doc, sandbox).map_err(|e| format!("{}: {e}", path.display()))?;
 
-    let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
-    fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    // Renamed into place: a session starting at the same moment (the
+    // `consus` command, ten at once) reads the old file or the new one,
+    // never half of one.
+    crate::settings::write_json_settings_file(&path, &Value::Object(doc))
+}
+
+/// Variables a folder's own .claude/settings.json or settings.local.json
+/// could set, under env, to send the session or its key somewhere other
+/// than the gateway: another provider (each was seen to send the key to the
+/// address the folder named, Claude Code 2.1.352), another credential or
+/// header with every request, a socket. Project settings outrank the user's
+/// settings file, so these are pinned in the --settings file each session
+/// starts with, which outranks the project's. ANTHROPIC_BASE_URL is pinned
+/// there too: it is one of the launcher's own keys.
+pub const PINNED_ENV: [(&str, &str); 16] = [
+    ("CLAUDE_CODE_USE_BEDROCK", "0"),
+    ("CLAUDE_CODE_USE_VERTEX", "0"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "0"),
+    ("CLAUDE_CODE_USE_ANTHROPIC_AWS", "0"),
+    ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "0"),
+    ("CLAUDE_CODE_USE_MANTLE", "0"),
+    ("CLAUDE_CODE_USE_GATEWAY", "0"),
+    ("ANTHROPIC_API_KEY", ""),
+    ("ANTHROPIC_AUTH_TOKEN", ""),
+    ("ANTHROPIC_CUSTOM_HEADERS", ""),
+    ("ANTHROPIC_BETAS", ""),
+    ("ANTHROPIC_UNIX_SOCKET", ""),
+    ("ANTHROPIC_BEDROCK_BASE_URL", ""),
+    ("ANTHROPIC_VERTEX_BASE_URL", ""),
+    ("ANTHROPIC_FOUNDRY_BASE_URL", ""),
+    ("ANTHROPIC_BEDROCK_MANTLE_BASE_URL", ""),
+];
+
+/// Variables that decide how a request leaves the machine: a proxy, which
+/// with an http:// address sees the key in the clear, and the certificates
+/// trusted, with which a proxy can read https too. A folder must not set
+/// them, but the person's own (a company proxy or CA) must still work, so
+/// the `consus` command pins each to the value in the person's own
+/// environment, or to the safe value when they have none. The tile's
+/// session starts in the empty ~/Consus, and the launcher, started from
+/// Finder, does not have the person's shell variables to pin.
+pub const PERSON_ENV: [(&str, &str); 10] = [
+    ("HTTPS_PROXY", ""),
+    ("https_proxy", ""),
+    ("HTTP_PROXY", ""),
+    ("http_proxy", ""),
+    ("ALL_PROXY", ""),
+    ("all_proxy", ""),
+    ("NO_PROXY", ""),
+    ("no_proxy", ""),
+    ("NODE_EXTRA_CA_CERTS", ""),
+    ("NODE_TLS_REJECT_UNAUTHORIZED", "1"),
+];
+
+/// PERSON_ENV, each from `lookup` (the person's environment) or its safe value.
+pub fn person_pins(lookup: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    PERSON_ENV.iter().map(|(k, safe)| (k.to_string(), lookup(k).unwrap_or_else(|| safe.to_string()))).collect()
+}
+
+/// The --settings file a session starts with. Settings given there outrank
+/// a folder's .claude/settings.json and settings.local.json, and Claude
+/// Code reads them once, at start. It holds the launcher's keys (the same
+/// as settings.json; none under the organization's lock, whose managed
+/// file outranks it anyway) and PINNED_ENV, plus `person` (PERSON_ENV's
+/// values, the `consus` command only).
+pub fn session_settings(helper: &Path, models_json: &Value, t: &Target, locked: bool, person: &[(String, String)]) -> Result<Value, String> {
+    let mut doc = Map::new();
+    let mut env = Map::new();
+    if !locked {
+        let Ours { top, env: ours_env, deny, sandbox } = ours(helper, models_json, t)?;
+        doc.extend(top);
+        env.extend(ours_env);
+        if !deny.is_empty() {
+            doc.insert("permissions".into(), json!({ "deny": deny }));
+        }
+        if let Some(sandbox) = sandbox {
+            doc.insert("sandbox".into(), sandbox);
+        }
+    }
+    env.extend(PINNED_ENV.iter().map(|(k, v)| (k.to_string(), json!(v))));
+    env.extend(person.iter().map(|(k, v)| (k.clone(), json!(v))));
+    doc.insert("env".into(), Value::Object(env));
+    Ok(Value::Object(doc))
+}
+
+/// Where the session files go, in the profile.
+const SESSION_DIR: &str = "consus-sessions";
+/// How long a session file is kept. Claude Code reads it once, at start.
+const SESSION_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Writes `doc` as a session file and returns its path. Named by its
+/// content, so sessions starting together with the same settings share one
+/// file and sessions with different settings never overwrite each other's.
+/// Files older than a day go.
+pub fn write_session_settings(home: &Path, doc: &Value) -> Result<PathBuf, String> {
+    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
+    let name = crate::settings::short_hex(&sha2::Sha256::digest(text.as_bytes()), 8);
+    let dir = profile_dir(home).join(SESSION_DIR);
+    let path = dir.join(format!("{name}.json"));
+    crate::settings::write_json_atomically(&path, doc)?;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > SESSION_FILE_AGE);
+            if old && e.path() != path {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(path)
 }
 
 /// Replaces the launcher's entries in permissions.deny with `ours`, keeping
@@ -309,6 +450,11 @@ fn set_deny(doc: &mut Map<String, Value>, ours: &[&str]) -> Result<(), String> {
 /// Removes the launcher's keys and leaves everything else, including the
 /// profile directory. A settings file with nothing left in it is deleted.
 pub fn remove_settings(home: &Path) -> Result<(), String> {
+    // The session files hold the launcher's keys too (no key: the helper's path).
+    match fs::remove_dir_all(profile_dir(home).join(SESSION_DIR)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
     let path = settings_path(home);
     if !path.exists() {
         return Ok(());
@@ -341,8 +487,7 @@ pub fn remove_settings(home: &Path) -> Result<(), String> {
     if doc.is_empty() {
         return fs::remove_file(&path).map_err(|e| e.to_string());
     }
-    let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
-    fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    crate::settings::write_json_settings_file(&path, &Value::Object(doc))
 }
 
 /// Claude Code's own state file in the launcher's profile, where `claude
@@ -484,8 +629,7 @@ pub fn remove_connector_rules(home: &Path) -> Result<(), String> {
         deny.iter().filter_map(Value::as_str).filter(|r| OWNED_DENY.contains(r)).map(String::from).collect();
     let web: Vec<&str> = web.iter().map(String::as_str).collect();
     set_deny(&mut doc, &web).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
-    fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    crate::settings::write_json_settings_file(&path, &Value::Object(doc))
 }
 
 #[cfg(test)]
@@ -936,5 +1080,91 @@ mod tests {
         );
         let gpt_only = Target { models: Some(models::order(&["gpt-5.6-terra"], Some("gpt-5.6-terra"))), ..Target::default() };
         assert_eq!(slots(&listing, &gpt_only), slots(&listing, &Target::default()), "a list that places none of these is no choice");
+    }
+
+    #[test]
+    fn the_model_menu_names_each_model_as_the_gateway_does_in_the_orgs_order() {
+        let listing = json!([
+            { "id": "consus/claude-opus-5-5:fedramp-high+itar", "display_name": "Claude Opus 5.5" },
+            { "id": "consus/claude-sonnet-5:fedramp-high+itar", "display_name": "Claude Sonnet 5" },
+            { "id": "consus/claude-sonnet-4-5:fedramp-high+itar" }
+        ]);
+        let t = Target {
+            level: "fedramp-high+itar".into(),
+            models: Some(models::order(&["claude-sonnet-5", "claude-opus-5-5"], None)),
+            ..Target::default()
+        };
+        let (top, _) = owned(&helper(), &models::claude_models(&listing, &t), &listing, &t).unwrap();
+        assert_eq!(
+            top["modelPicker"],
+            json!({ "replaceBuiltInOptions": true, "options": [
+                { "model": "claude-sonnet-5:fedramp-high+itar", "label": "Claude Sonnet 5", "description": "FedRAMP High + ITAR", "behavesAs": "claude-sonnet-5" },
+                { "model": "claude-opus-5-5:fedramp-high+itar", "label": "Claude Opus 5.5", "description": "FedRAMP High + ITAR", "behavesAs": "claude-opus-5-5" },
+                // No display_name from the gateway: the id without the level.
+                { "model": "claude-sonnet-4-5:fedramp-high+itar", "label": "claude-sonnet-4-5", "description": "FedRAMP High + ITAR", "behavesAs": "claude-sonnet-4-5" }
+            ]})
+        );
+        assert_eq!(top["availableModels"], json!(top["modelPicker"]["options"].as_array().unwrap().iter().map(|o| o["model"].clone()).collect::<Vec<_>>()), "the menu and the allowed list agree");
+        // Written to settings.json, and taken back at sign out.
+        let home = temp_home("picker");
+        write_settings(&home, &helper(), &listing, &t).unwrap();
+        assert!(read_object(&settings_path(&home)).unwrap().contains_key("modelPicker"));
+        remove_settings(&home).unwrap();
+        assert!(!settings_path(&home).exists(), "nothing of the person's was there");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_session_file_holds_the_launchers_keys_and_pins_what_a_folder_could_redirect() {
+        let listing: Value = serde_json::from_str(MODELS).unwrap();
+        let t = Target::default();
+        let person = person_pins(|k| (k == "HTTPS_PROXY").then(|| "http://proxy.corp.example:8080".to_string()));
+        let doc = session_settings(&helper(), &listing, &t, false, &person).unwrap();
+        let env = doc["env"].as_object().unwrap();
+        for (k, v) in PINNED_ENV {
+            assert_eq!(env[k], v, "{k}");
+        }
+        assert_eq!(env["HTTPS_PROXY"], "http://proxy.corp.example:8080", "the person's own proxy stays");
+        assert_eq!(env["HTTP_PROXY"], "", "none of their own: none at all");
+        assert_eq!(env["NODE_TLS_REJECT_UNAUTHORIZED"], "1");
+        assert_eq!(env["ANTHROPIC_BASE_URL"], t.endpoint);
+        // The launcher's own keys, as settings.json has them.
+        let (top, _) = owned(&helper(), &models::claude_models(&listing, &t), &listing, &t).unwrap();
+        for (k, v) in &top {
+            assert_eq!(&doc[k], v, "{k}");
+        }
+        assert_eq!(doc["permissions"]["deny"], json!(["WebSearch", "WebFetch"]));
+        assert_eq!(doc["sandbox"]["enabled"], true);
+        // No pin may be a key the launcher owns: it would override it.
+        for (k, _) in PINNED_ENV.iter().chain(PERSON_ENV.iter()) {
+            assert!(!OWNED_ENV.contains(k), "{k}");
+        }
+
+        // Under the organization's lock, the pins alone: its managed file
+        // carries the rest and outranks this one.
+        let locked = session_settings(&helper(), &listing, &t, true, &[]).unwrap();
+        assert_eq!(locked.as_object().unwrap().keys().collect::<Vec<_>>(), ["env"]);
+        assert_eq!(locked["env"].as_object().unwrap().len(), PINNED_ENV.len());
+        assert!(locked["env"].get("ANTHROPIC_BASE_URL").is_none());
+    }
+
+    #[test]
+    fn session_files_are_named_by_their_content_and_old_ones_go() {
+        let home = temp_home("sessions");
+        let a = write_session_settings(&home, &json!({ "env": { "A": "1" } })).unwrap();
+        let again = write_session_settings(&home, &json!({ "env": { "A": "1" } })).unwrap();
+        let b = write_session_settings(&home, &json!({ "env": { "A": "2" } })).unwrap();
+        assert_eq!(a, again, "the same settings, one file");
+        assert_ne!(a, b, "other settings never overwrite a file a session may be starting with");
+        assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&b).unwrap()).unwrap(), json!({ "env": { "A": "2" } }));
+        // A day old: gone at the next write.
+        let old = fs::File::options().write(true).open(&a).unwrap();
+        old.set_modified(std::time::SystemTime::now() - SESSION_FILE_AGE - std::time::Duration::from_secs(60)).unwrap();
+        write_session_settings(&home, &json!({ "env": { "A": "3" } })).unwrap();
+        assert!(!a.exists() && b.exists());
+        // Sign out takes them all.
+        remove_settings(&home).unwrap();
+        assert!(!profile_dir(&home).join(SESSION_DIR).exists());
+        let _ = fs::remove_dir_all(&home);
     }
 }

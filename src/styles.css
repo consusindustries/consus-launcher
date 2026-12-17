@@ -115,5 +115,8 @@ body{display:flex}
 .tool.nomodels{opacity:.55;cursor:default}
 .tool.nomodels:hover{border-color:var(--side-3)}
 .tool.nomodels .go{visibility:hidden}
+.newwin{display:block;margin:-6px 0 10px auto}
+.newwin[hidden]{display:none}
+.note code{display:block;margin-top:6px;font-family:var(--mono);font-size:11px;color:#F3EBD6;user-select:all;word-break:break-all}
 @media (max-width:860px){.body{grid-template-columns:1fr}.glass{min-height:380px}}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}

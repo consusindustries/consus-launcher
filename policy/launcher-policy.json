@@ -37,6 +37,10 @@
       "kind": "model-id",
       "note": "Claude Code's background model; never Sonnet 5 (no structured outputs through the gateway)."
     },
+    "model_picker": {
+      "kind": "model-picker",
+      "note": "Claude Code's /model menu: {\"replaceBuiltInOptions\": true, \"options\": [...]}, one option per model in the org's order, each {\"model\": <id>, \"label\": <the gateway's display_name>, \"description\": <the level as people name it, e.g. \"FedRAMP High + ITAR\">, \"behavesAs\": <the id without the level>}. Claude Code 2.1.242 and later reads it (behavesAs from 2.1.257); earlier versions ignore it."
+    },
     "context_window": {
       "kind": "int-string",
       "note": "Claude Code's context window as a decimal string; omitted when 200000 or less."
@@ -133,7 +137,8 @@
       "slot_keys": {
         "apiKeyHelper": "helper_shell",
         "model": "model",
-        "availableModels": "models"
+        "availableModels": "models",
+        "modelPicker": "model_picker"
       },
       "env": {
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",

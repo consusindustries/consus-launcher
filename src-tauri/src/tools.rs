@@ -16,6 +16,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::Target;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod command;
 mod connectors;
 mod terminal;
 pub(crate) mod vscode;
@@ -40,6 +42,29 @@ pub const OPENCODE_HELPER_NAME: &str = "opencode-key-helper";
 /// Cline's Terminal script runs it under this name, for the bare key.
 pub const CLINE_HELPER_NAME: &str = "cline-key-helper";
 const TERMINAL_APP: &str = "/System/Applications/Utilities/Terminal.app";
+
+/// What setting a terminal tool up needs from where it runs: the launcher's
+/// window, or the `consus` command in the person's own terminal
+/// (command.rs), which has no window. One code path for both.
+pub(crate) trait Host {
+    fn home(&self) -> Option<PathBuf>;
+    /// The launcher's own folder: the key helpers, the cached settings.
+    fn config_dir(&self) -> Option<PathBuf>;
+    /// A notice for the tool's tile, or a line in the terminal.
+    fn notice(&self, tool: &str, message: &str);
+}
+
+impl Host for AppHandle {
+    fn home(&self) -> Option<PathBuf> {
+        self.path().home_dir().ok()
+    }
+    fn config_dir(&self) -> Option<PathBuf> {
+        self.path().app_config_dir().ok()
+    }
+    fn notice(&self, tool: &str, message: &str) {
+        let _ = self.emit("tool-notice", json!({ "tool": tool, "message": message }));
+    }
+}
 
 /// Where a key helper lives: a link to this binary, named for its caller.
 /// On Windows it needs the .exe to be runnable.
@@ -208,17 +233,17 @@ pub struct Rect {
 }
 
 /// The app bundle, system-wide or per-user, whichever exists.
-fn app_path(app: &AppHandle, s: &AppSpec) -> Option<PathBuf> {
+fn app_path(app: &dyn Host, s: &AppSpec) -> Option<PathBuf> {
     bundle_path(app, s.app_name)
 }
 
 /// A bundle by its name, in /Applications or ~/Applications.
-fn bundle_path(app: &AppHandle, app_name: &str) -> Option<PathBuf> {
+fn bundle_path(app: &dyn Host, app_name: &str) -> Option<PathBuf> {
     let system = Path::new("/Applications").join(app_name);
     if system.exists() {
         return Some(system);
     }
-    let user = app.path().home_dir().ok()?.join("Applications").join(app_name);
+    let user = app.home()?.join("Applications").join(app_name);
     user.exists().then_some(user)
 }
 
@@ -233,14 +258,14 @@ const SHELL_RECHECK: Duration = Duration::from_secs(60);
 /// PATH is minimal, so look in the usual places, then ask the login shell.
 /// Answers are remembered, a miss for a minute, so focus-driven refreshes
 /// cost a few stats, not a shell (about a second with nvm in the rc file).
-fn cli(app: &AppHandle, program: &'static str) -> Option<PathBuf> {
+fn cli(app: &dyn Host, program: &'static str) -> Option<PathBuf> {
     let cached = CLIS.lock().unwrap().get(program).cloned();
     if let Some((Some(p), _)) = &cached {
         if p.exists() {
             return Some(p.clone());
         }
     }
-    let home = app.path().home_dir().ok()?;
+    let home = app.home()?;
     let mut fixed = vec![home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
     fixed.extend(own_bin_dir(program).map(|d| home.join(d)));
     let found = fixed.into_iter().map(|d| d.join(program)).find(|p| p.exists());
@@ -375,7 +400,7 @@ fn bundled_codex(bundle_dir: &Path) -> Option<PathBuf> {
 }
 
 /// The Codex CLI: the user's own, else the one inside the ChatGPT app.
-fn codex_cli(app: &AppHandle) -> Option<PathBuf> {
+fn codex_cli(app: &dyn Host) -> Option<PathBuf> {
     cli(app, "codex").or_else(|| bundled_codex(&app_path(app, &app_spec(Tool::ChatGpt)?)?))
 }
 
@@ -854,17 +879,21 @@ fn track_with(app: &AppHandle, entry: Running, backdrop: bool, wait: impl FnOnce
     let handle = app.clone();
     thread::spawn(move || {
         let last = wait();
-        let remaining = {
+        let (remaining, same_tool) = {
             let children = handle.state::<Children>();
             let mut c = children.0.lock().unwrap();
             c.retain(|r| !(r.pid == last && r.terminal == entry.terminal));
             // VS Code never sets the backdrop, so it does not hold it.
-            c.iter().filter(|r| r.tool != Tool::VsCode).count()
+            (c.iter().filter(|r| r.tool != Tool::VsCode).count(), c.iter().any(|r| r.tool == entry.tool))
         };
         if remaining == 0 {
             set_backdrop(&handle, false);
         }
-        let _ = handle.emit("tool-exited", key(entry.tool));
+        // A tool with another window still open (a new window from its
+        // tile) is still running.
+        if !same_tool {
+            let _ = handle.emit("tool-exited", key(entry.tool));
+        }
     });
 }
 
@@ -1025,19 +1054,31 @@ fn terminal_process(t: Tool) -> Option<&'static str> {
 /// script always runs under /bin/sh whatever the user's login shell is
 /// (fish and nushell do not parse POSIX), single-quoted, so it must not
 /// contain a single quote; macOS account names cannot.
-fn launch_terminal(app: AppHandle, t: Tool, rect: Rect, models: &Value, target: &Target) -> Result<(), String> {
+///
+/// `folder`: a new window in that folder (Claude Code and Codex), next to
+/// any already open; None is the tile's own window, brought back if open.
+fn launch_terminal(app: AppHandle, t: Tool, rect: Rect, models: &Value, target: &Target, folder: Option<&Path>) -> Result<(), String> {
     // Already ours: bring the terminal back into the glass.
-    if let Some((window, _)) = ours(&app, t).into_iter().filter_map(|r| r.terminal).find(|(_, tty)| tty_busy(tty)) {
-        let handle = app.clone();
-        thread::spawn(move || {
-            if let Err(e) = place_terminal(window, &rect) {
-                notice(&handle, t, &e);
-            }
-        });
-        return Ok(());
+    if folder.is_none() {
+        if let Some((window, _)) = ours(&app, t).into_iter().filter_map(|r| r.terminal).find(|(_, tty)| tty_busy(tty)) {
+            let handle = app.clone();
+            thread::spawn(move || {
+                if let Err(e) = place_terminal(window, &rect) {
+                    notice(&handle, t, &e);
+                }
+            });
+            return Ok(());
+        }
     }
 
-    let inner = terminal_script(&app, t, models, target)?;
+    // Claude Code's session file pins the proxy and certificate variables
+    // to the person's own (claude_code::PERSON_ENV), which a Terminal
+    // window gets from their login shell, not from the launcher's.
+    let person = matches!(t, Tool::Code).then(person_env).flatten();
+    let inner = match folder {
+        Some(f) => terminal::session_script(&app, t, models, target, &terminal::Start { work: Some(f), clear: true, person, title: false })?,
+        None => terminal_script(&app, t, models, target, person)?,
+    };
     if inner.contains('\'') {
         return Err("A path contains a quote character, which the launcher cannot pass to Terminal.".into());
     }
@@ -1106,10 +1147,105 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
     }
     let launched = match app_spec(t) {
         Some(s) => launch_app(app.clone(), t, s, rect, &models, &settings.target),
-        None => launch_terminal(app.clone(), t, rect, &models, &settings.target),
+        None => launch_terminal(app.clone(), t, rect, &models, &settings.target, None),
     };
     connector_notice(&app, t);
     launched
+}
+
+/// The `consus` command's links, at each start (macOS; tools/command.rs),
+/// and the person's shell variables Claude Code's session file pins, read
+/// now so the first launch does not wait for the shell. Best effort.
+pub fn set_up_command(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = app.home() {
+        if let Err(e) = command::install(&home) {
+            eprintln!("consus command: {e}");
+        }
+        let _ = person_env();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Where the `consus` command stands, for the Open tab; None where there
+/// is no command (Windows).
+#[tauri::command]
+pub async fn consus_command_status(app: AppHandle) -> Option<Value> {
+    #[cfg(target_os = "macos")]
+    return serde_json::to_value(command::status(&app.home()?)).ok();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/// The tile's second action for Claude Code and Codex (macOS): another
+/// window, in a folder the person picks, next to any already open. The
+/// folder comes from macOS's own folder dialog (osascript, so no new
+/// dependency); cancelling it opens nothing (false). Checks as launch_tool
+/// does.
+#[tauri::command]
+pub async fn launch_tool_in_folder(app: AppHandle, tool: String, rect: Rect, models: Value) -> Result<bool, String> {
+    let t = tool_from_key(&tool).filter(|t| matches!(t, Tool::Code | Tool::Codex)).ok_or_else(|| format!("unknown tool {tool}"))?;
+    if !cfg!(target_os = "macos") {
+        return Err(format!("A new {} window is not available on this platform yet.", name(t)));
+    }
+    let settings = settings::current()?;
+    if !settings.allows(key(t)) {
+        return Err(format!("Your organization has not enabled {} in the launcher.", name(t)));
+    }
+    let Some(folder) = choose_folder(t)? else {
+        return Ok(false);
+    };
+    let launched = launch_terminal(app.clone(), t, rect, &models, &settings.target, Some(&folder));
+    connector_notice(&app, t);
+    launched.map(|_| true)
+}
+
+/// A folder from macOS's folder dialog, or None when the person cancels.
+fn choose_folder(t: Tool) -> Result<Option<PathBuf>, String> {
+    let prompt = applescript_string(&format!("Choose a folder for {}", name(t)));
+    let script = format!(
+        "try\n\
+           set f to choose folder with prompt \"{prompt}\" default location (path to home folder)\n\
+           return POSIX path of f\n\
+         on error number -128\n\
+           return \"\"\n\
+         end try"
+    );
+    let out = osascript(&script)?;
+    let path = out.trim_end_matches('\n');
+    Ok((!path.is_empty()).then(|| PathBuf::from(path.trim_end_matches('/'))).filter(|p| p.is_absolute()))
+}
+
+type Pins = Vec<(String, String)>;
+
+/// The person's own values of claude_code::PERSON_ENV, as a Terminal
+/// window's login shell has them (a company proxy or certificate set in
+/// their shell's startup file), read once per launcher run. None when the
+/// shell does not answer within three seconds: the session file then
+/// leaves them out, as before.
+fn person_env() -> Option<Pins> {
+    static READ: Mutex<Option<Option<Pins>>> = Mutex::new(None);
+    let mut read = READ.lock().unwrap();
+    if let Some(r) = read.as_ref() {
+        return r.clone();
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let out = output_within(Command::new(shell).args(["-ilc", "/usr/bin/env -0"]), Duration::from_secs(3));
+    let r = out.as_deref().map(pins_from_env0);
+    *read = Some(r.clone());
+    r
+}
+
+/// claude_code::person_pins from `env -0` output. Anything a startup file
+/// printed before it ends up in the first entry's name, which then matches
+/// nothing.
+fn pins_from_env0(out: &str) -> Pins {
+    let vars: HashMap<&str, &str> = out.split('\0').filter_map(|e| e.split_once('=')).collect();
+    claude_code::person_pins(|k| vars.get(k).map(|v| v.to_string()))
 }
 
 /// A connector step that failed during this launch (custom::launch_step),
@@ -1439,6 +1575,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_persons_proxy_and_certificates_are_read_from_their_shell() {
+        let out = "Welcome!\nPATH=/usr/bin\0HTTPS_PROXY=http://proxy.corp.example:8080\0NODE_EXTRA_CA_CERTS=/etc/corp.pem\0X=a=b\0";
+        let pins: HashMap<String, String> = pins_from_env0(out).into_iter().collect();
+        assert_eq!(pins["HTTPS_PROXY"], "http://proxy.corp.example:8080");
+        assert_eq!(pins["NODE_EXTRA_CA_CERTS"], "/etc/corp.pem");
+        assert_eq!(pins["HTTP_PROXY"], "", "not set: no proxy");
+        assert_eq!(pins.len(), claude_code::PERSON_ENV.len());
+    }
+
+    #[test]
     fn opencode_is_also_looked_for_where_its_install_script_puts_it() {
         assert_eq!(own_bin_dir("opencode"), Some(".opencode/bin"));
         for other in ["claude", "codex", "pi", "droid"] {
@@ -1536,7 +1682,7 @@ mod tests {
         chatgpt::write_config(&home, &models, &t, Some(&catalog), &helper).unwrap();
         fs::write(&catalog, "{}").unwrap();
         claude_code::write_settings(&home, &helper, &models, &t).unwrap();
-        codex::write_config(&home, &models, None, &t).unwrap();
+        codex::write_config(&home, &models, None, &t, Some(&helper)).unwrap();
         pi::write_config(&home, &helper, &models, &t).unwrap();
         assert!(opencode::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
         cline::write_config(&home, &models, &t).unwrap();
@@ -1578,7 +1724,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         write_helpers_in(&dir).unwrap();
         #[cfg(unix)]
-        let exe = std::env::current_exe().unwrap();
+        let exe = config::this_binary().unwrap();
         for h in HELPERS {
             let path = helper_path(&dir, h);
             assert!(path.exists(), "{h} is missing");

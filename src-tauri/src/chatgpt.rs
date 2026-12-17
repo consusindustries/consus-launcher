@@ -266,8 +266,11 @@ pub(crate) fn write_connectors(path: &Path, tool: &str, remotes: &[Remote], reco
     })?
 }
 
+/// Written whole on macOS, so a Codex starting at the same moment reads the
+/// old file or the new one, never half of one (settings::write_settings_file);
+/// owner-only, as before.
 fn save(path: &Path, doc: &DocumentMut) -> Result<(), String> {
-    fs::write(path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::settings::write_settings_file(path, &doc.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

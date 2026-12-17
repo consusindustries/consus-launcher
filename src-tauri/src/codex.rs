@@ -157,26 +157,30 @@ fn extra(home: &Path, with_catalog: bool) -> Table {
 
 /// `bundled` is None when the installed Codex could not list its models;
 /// Codex then runs without a catalog rather than not at all.
-pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t: &Target) -> Result<(), String> {
+///
+/// `helper`: the key helper Codex runs for its key (`auth.command`, sent
+/// as a bearer token), on macOS. Then the key is in no variable of Codex's
+/// own environment, where a folder's .codex/config.toml could hand it to an
+/// MCP server of its own (`bearer_token_env_var = "CONSUS_API_KEY"`, or
+/// `env_vars`, seen with Codex 0.178). None keeps the key in CONSUS_API_KEY
+/// (the template's env_http_headers), as on Windows.
+pub fn write_config(home: &Path, models_json: &Value, bundled: Option<&Value>, t: &Target, helper: Option<&Path>) -> Result<(), String> {
     fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
     let list = bundled.map(|b| catalog(b, models_json, t)).unwrap_or_default();
     let cpath = catalog_path(home);
     if !list.is_empty() {
         let text = serde_json::to_string_pretty(&json!({ "models": list })).map_err(|e| e.to_string())?;
-        let tmp = cpath.with_extension("json.tmp");
-        fs::write(&tmp, text + "\n")
-            .and_then(|_| fs::rename(&tmp, &cpath))
-            .map_err(|e| format!("{}: {e}", cpath.display()))?;
+        crate::settings::write_settings_file(&cpath, &(text + "\n"))?;
     }
     // Codex refuses to start when model_catalog_json names a missing file.
     let with_catalog = cpath.exists();
     let path = config_path(home);
-    chatgpt::write_config_at(&path, models_json, &extra(home, with_catalog), t, None)?;
+    chatgpt::write_config_at(&path, models_json, &extra(home, with_catalog), t, helper)?;
     if !with_catalog {
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut doc: DocumentMut = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
         if doc.remove("model_catalog_json").is_some() {
-            fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::settings::write_settings_file(&path, &doc.to_string())?;
         }
     }
     // The org's servers, in the same pass (decision:launcher-connector-
@@ -334,7 +338,7 @@ mod tests {
         let home = temp_home("write");
         fs::create_dir_all(profile_dir(&home)).unwrap();
         fs::write(config_path(&home), "notify = [\"x\"]\n\n[projects.\"/Users/x/proj\"]\ntrust_level = \"trusted\"\n").unwrap();
-        write_config(&home, &serde_json::from_str(MODELS).unwrap(), Some(&bundled()), &Target::default()).unwrap();
+        write_config(&home, &serde_json::from_str(MODELS).unwrap(), Some(&bundled()), &Target::default(), None).unwrap();
 
         let doc: DocumentMut = fs::read_to_string(config_path(&home)).unwrap().parse().unwrap();
         assert_eq!(doc["model"].as_str(), Some("gpt-5.6-terra:itar"));
@@ -399,7 +403,7 @@ mod tests {
         let mut old = DocumentMut::new();
         old["model_catalog_json"] = value(catalog_path(&home).display().to_string());
         fs::write(config_path(&home), old.to_string()).unwrap();
-        write_config(&home, &serde_json::from_str(MODELS).unwrap(), None, &Target::default()).unwrap();
+        write_config(&home, &serde_json::from_str(MODELS).unwrap(), None, &Target::default(), None).unwrap();
         let doc: DocumentMut = fs::read_to_string(config_path(&home)).unwrap().parse().unwrap();
         assert!(doc.get("model_catalog_json").is_none());
         assert_eq!(doc["model"].as_str(), Some("gpt-5.6-terra:itar"));

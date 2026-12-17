@@ -88,11 +88,23 @@ fn write_json(path: &Path, v: &Value) -> Result<(), String> {
     fs::write(path, s).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// This binary's own path. Run through a link (the `consus` command, a key
+/// helper), macOS gives the link's path, so it is resolved: a link the
+/// launcher writes points at the app itself, never at another link.
+pub fn this_binary() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Windows writes its helpers as before (canonicalize would add \\?\).
+    if cfg!(unix) {
+        return Ok(fs::canonicalize(&exe).unwrap_or(exe));
+    }
+    Ok(exe)
+}
+
 /// Links the helper name to this very binary. Same code identity as the one
 /// that wrote the keychain item, so a signed build never prompts. Windows
 /// gets a hard link (no admin rights needed), or a copy on another volume.
 pub fn write_helper(path: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = this_binary()?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
