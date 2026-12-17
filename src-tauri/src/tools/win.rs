@@ -491,7 +491,7 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
             let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
             config::write_helper(&helper)?;
-            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target);
+            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target, &helper_dir.join(CHATGPT_CATALOG));
             if let Err(miss) = catalog {
                 let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
             }
