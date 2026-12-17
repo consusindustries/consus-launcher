@@ -2,6 +2,14 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
+## Unreleased
+
+- macOS: `consus claude` and `consus codex` start Claude Code or Codex in your own terminal, in the folder you are in, set up as the tiles set them up. `claude` and `codex` stay yours. Each start reads your organization's settings and models fresh, with the last ones as a fallback offline; when something is missing it says so in one sentence and starts nothing. The launcher puts the command at `~/.local/bin/consus` without a password, never replaces another `consus`, and never edits your shell's startup files: the Open tab shows the line to add when that folder is not on your `PATH`. Sessions keep running when the launcher quits.
+- macOS: the Claude Code and Codex tiles have **New window in a folder…**, another window in a folder you pick. The tile itself still opens `~/Consus`.
+- Claude Code's `/model` menu lists the Consus models by name, in your organization's order, with the level beside each (Claude Code 2.1.242 or later; older versions ignore it). On macOS and Windows.
+- A folder's own settings can no longer send a Claude Code or Codex session elsewhere: Claude Code starts with the launcher's settings file, which outranks the folder's and fixes the variables that change its provider, address, key, headers, proxy and trusted certificates; on macOS Codex gets the key from the launcher's helper instead of `CONSUS_API_KEY`, so a folder's MCP server cannot ask for it. Codex on Windows is unchanged.
+- Settings files are written whole (to a temp file, then renamed), so sessions starting together never read half of one.
+
 ## v1.9.0 (2026-12-14)
 
 - OpenCode, the eighth tool, on macOS and Windows, off unless your organization turns it on (`opencode` in `Tools`, or in the Consus portal). One tile covers OpenCode 1.x and 2.x. The launcher opens it in its own folder, `~/.opencode-consus-gateway`, with its own database and state, set up with the Consus models your key can use; your own `~/.config/opencode` is never written. The key comes from the launcher's helper into `CONSUS_API_KEY` in the session only, never a file. Session sharing, the update check, the model catalog fetch and OpenCode's free models are off; web fetch follows `WebAccess` and web search is always off. OpenCode 2.x's shared background server is turned off for the launcher's folder, so each session gets a private one that ends with it. Under your organization's managed `opencode.json`, the launcher writes nothing.
