@@ -35,9 +35,9 @@ fn helper_mode() -> Option<bool> {
 
 /// Run as `consus` (macOS): the command, in the person's terminal, with no
 /// window (tools/command.rs).
+#[cfg(target_os = "macos")]
 fn command_mode() -> bool {
-    cfg!(target_os = "macos")
-        && std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().and_then(|n| n.to_str()) == Some("consus"))
+    std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().and_then(|n| n.to_str()) == Some("consus"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
