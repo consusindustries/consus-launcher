@@ -2,7 +2,7 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
-## Unreleased
+## v1.10.0 (2026-12-17)
 
 - macOS: `consus claude` and `consus codex` start Claude Code or Codex in your own terminal, in the folder you are in, set up as the tiles set them up. `claude` and `codex` stay yours. Each start reads your organization's settings and models fresh, with the last ones as a fallback offline; when something is missing it says so in one sentence and starts nothing. The launcher puts the command at `~/.local/bin/consus` without a password, never replaces another `consus`, and never edits your shell's startup files: the Open tab shows the line to add when that folder is not on your `PATH`. Sessions keep running when the launcher quits.
 - macOS: the Claude Code and Codex tiles have **New window in a folder…**, another window in a folder you pick. The tile itself still opens `~/Consus`.

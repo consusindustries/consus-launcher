@@ -1,6 +1,6 @@
 [package]
 name = "consus-launcher"
-version = "1.9.0"
+version = "1.10.0"
 description = "Consus Launcher"
 authors = ["Consus Industries"]
 license = "Apache-2.0"
