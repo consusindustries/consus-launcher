@@ -54,6 +54,11 @@ pub fn run() {
     if command_mode() {
         std::process::exit(tools::command::main());
     }
+    // Run by consus.cmd (Windows; tools/command.rs).
+    #[cfg(all(windows, feature = "windows-dual"))]
+    if std::env::args_os().nth(1).is_some_and(|a| a == tools::command::WIN_FLAG) {
+        std::process::exit(tools::command::main_win());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(tools::Children(Mutex::new(Vec::new())))

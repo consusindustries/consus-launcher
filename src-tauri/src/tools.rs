@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::Target;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, feature = "windows-dual")))]
 pub(crate) mod command;
 mod connectors;
 mod dual;
@@ -1471,6 +1471,14 @@ pub fn set_up_command(app: &AppHandle) {
             eprintln!("consus command: {e}");
         }
         let _ = person_env();
+    }
+    // consus.cmd (command.rs, Windows); no Open tab note yet: on Windows
+    // the tiles' "new window" button that note also shows is not built.
+    #[cfg(all(windows, feature = "windows-dual"))]
+    if let Some(home) = app.home() {
+        if let Err(e) = command::install(&home) {
+            eprintln!("consus command: {e}");
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;

@@ -621,6 +621,88 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     Ok(())
 }
 
+/// What starts Claude Code or Codex for the `consus` command (command.rs),
+/// in the person's own folder. The tile's setup, with what the macOS
+/// command keeps that the tile, starting in an empty folder, does not need:
+/// Claude Code starts with the launcher's --settings file, which a folder's
+/// own .claude/settings.json cannot override; Codex gets its key from the
+/// helper, never from a variable a folder's config could hand on, and the
+/// person's own CONSUS_API_KEY is cleared for the same reason.
+#[cfg(feature = "windows-dual")]
+pub(super) fn session(
+    host: &dyn super::Host,
+    t: Tool,
+    models: &Value,
+    target: &Target,
+    person: Vec<(String, String)>,
+    rest: &[std::ffi::OsString],
+) -> Result<super::command::Session, String> {
+    let home = host.home().ok_or("No home folder.")?;
+    let helper_dir = host.config_dir().ok_or("No folder for the launcher's files.")?;
+    let named = |drop: &dyn Fn(&str) -> bool| -> Vec<String> {
+        std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).filter(|k| drop(&k.to_uppercase())).collect()
+    };
+    match t {
+        Tool::Code => {
+            let exe = terminal_cli(t).ok_or("Claude Code is not installed.")?;
+            let locked = claude_code_policy();
+            let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
+            if !locked {
+                config::write_helper(&helper)?;
+                claude_code::write_settings(&home, &helper, models, target)?;
+            }
+            launch_claude_connectors(host, &home, target, locked);
+            let doc = claude_code::session_settings(&helper, models, target, locked, &person)?;
+            let file = claude_code::write_session_settings(&home, &doc)?;
+            let mut args = vec!["--settings".into(), file.into_os_string()];
+            args.extend(rest.iter().cloned());
+            Ok(super::command::Session {
+                title: "Consus - Claude Code",
+                unset: named(&|n| super::terminal::CLAUDE_SCRUB.matches(n)),
+                set: vec![
+                    ("CLAUDE_CONFIG_DIR".into(), claude_code::profile_dir(&home).display().to_string()),
+                    ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()),
+                ],
+                program: exe,
+                args,
+            })
+        }
+        Tool::Codex => {
+            let exe = terminal_cli(t).ok_or("Codex is not installed.")?;
+            keychain::get_key().ok_or("Not signed in. Open Consus Launcher and sign in first.")?;
+            let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
+            config::write_helper(&helper)?;
+            let profile = codex::profile_dir(&home);
+            std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+            let mut list = cli_command(&exe);
+            list.args(["debug", "models", "--bundled"]).env("CODEX_HOME", &profile).creation_flags(CREATE_NO_WINDOW);
+            let bundled = output_within(&mut list, Duration::from_secs(20)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if bundled.is_none() {
+                host.notice(key(t), CODEX_NO_LIST);
+            }
+            codex::write_config(&home, models, bundled.as_ref(), target, Some(&helper))?;
+            super::connectors::stop_codex_daemon(host, &home);
+            let mut args: Vec<std::ffi::OsString> = Vec::new();
+            if exe.ends_with(PACKAGED_CODEX) {
+                args.push("--no-daemon".into());
+            }
+            // Codex names the terminal after the folder; the command's title stays.
+            args.extend(["-c".into(), "tui.terminal_title=[]".into()]);
+            args.extend(rest.iter().cloned());
+            let mut unset = named(&|n| super::terminal::CODEX_SCRUB.matches(n));
+            unset.push("CONSUS_API_KEY".into());
+            Ok(super::command::Session {
+                title: "Consus - Codex",
+                unset,
+                set: vec![("CODEX_HOME".into(), profile.display().to_string())],
+                program: exe,
+                args,
+            })
+        }
+        _ => Err(format!("{} has no session of this kind.", name(t))),
+    }
+}
+
 // Dual mode (tools/dual_win.rs): the Consus copies of Claude and ChatGPT,
 // found, started and closed by their own data folder only. The person's own
 // app is never quit, counted or written to here while it runs.

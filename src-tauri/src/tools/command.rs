@@ -1,4 +1,5 @@
-// The `consus` command (macOS): `consus claude` and `consus codex` start
+// The `consus` command (macOS; on Windows behind the windows-dual build
+// switch, see "Windows" below): `consus claude` and `consus codex` start
 // Claude Code or Codex, set up for Consus, in the terminal and folder the
 // person is in. `claude` and `codex` themselves stay the person's own.
 //
@@ -25,16 +26,22 @@
 // that on the command line (refused below).
 
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
 
+#[cfg(unix)]
 use super::terminal::{session_script, Start};
 use super::*;
 
-/// The command's name, which lib.rs looks for.
+/// The command's name, which lib.rs looks for (macOS).
+#[cfg_attr(windows, allow(dead_code))]
 pub const NAME: &str = "consus";
-/// Where the person's link goes: Claude Code's own installer puts `claude`
-/// there, so it is often on PATH already, and it needs no password.
-const BIN_DIR: &str = ".local/bin";
+/// Where the person's link goes (~/.local/bin; on Windows the same folder
+/// under %USERPROFILE%): Claude Code's own installer puts `claude` there,
+/// so it is often on PATH already, and it needs no password.
+fn bin_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("bin")
+}
 /// The launcher's folder (tauri.conf.json's identifier, a test checks):
 /// the command has no app to ask.
 const IDENTIFIER: &str = "io.consus.launcher";
@@ -57,16 +64,24 @@ impl Host for Terminal {
         Some(config_dir(&self.home))
     }
     fn notice(&self, _tool: &str, message: &str) {
+        #[cfg(windows)]
+        NOTICES.lock().unwrap().push(message.to_string());
+        #[cfg(not(windows))]
         eprintln!("consus: {message}");
     }
 }
 
+/// The launcher's own folder, as Tauri's app_config_dir names it.
 fn config_dir(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    return super::win::env_dir("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")).join(IDENTIFIER);
+    #[cfg(not(windows))]
     home.join("Library/Application Support").join(IDENTIFIER)
 }
 
 /// Runs the command; returns only when the tool did not start, with the
 /// exit code.
+#[cfg(unix)]
 pub fn main() -> i32 {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match run(&args) {
@@ -78,26 +93,34 @@ pub fn main() -> i32 {
     }
 }
 
+/// The tool asked for and its arguments, or the exit code and what to say:
+/// with 0 the usage, for stdout; otherwise for stderr.
+fn parse(args: &[OsString]) -> Result<(Tool, &[OsString]), (i32, String)> {
+    match args.first().and_then(|a| a.to_str()) {
+        Some("claude") => Ok((Tool::Code, &args[1..])),
+        Some("codex") => Ok((Tool::Codex, &args[1..])),
+        Some("-h" | "--help" | "help") => Err((0, USAGE.into())),
+        None => Err((2, USAGE.into())),
+        Some(other) => Err((2, format!("consus: \"{other}\" is not a tool this command starts.\n{USAGE}"))),
+    }
+}
+
+#[cfg(unix)]
 fn run(args: &[OsString]) -> Result<i32, String> {
-    let (t, rest) = match args.first().and_then(|a| a.to_str()) {
-        Some("claude") => (Tool::Code, &args[1..]),
-        Some("codex") => (Tool::Codex, &args[1..]),
-        Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
+    let (t, rest) = match parse(args) {
+        Ok(v) => v,
+        Err((0, text)) => {
+            println!("{text}");
             return Ok(0);
         }
-        None => {
-            eprintln!("{USAGE}");
-            return Ok(2);
-        }
-        Some(other) => {
-            eprintln!("consus: \"{other}\" is not a tool this command starts.\n{USAGE}");
-            return Ok(2);
+        Err((code, text)) => {
+            eprintln!("{text}");
+            return Ok(code);
         }
     };
     refused(t, rest).map_or(Ok(()), Err)?;
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).ok_or("HOME is not set, so the launcher's settings cannot be found.")?;
-    let script = prepare(t, &home)?;
+    let script = prepare(t, &home, rest)?;
     // `sh -c script consus args…`: the script ends in `exec tool "$@"`.
     let err = Command::new("/bin/sh").arg("-c").arg(script).arg(NAME).args(rest).exec();
     Err(format!("{} could not be started: {err}", name(t)))
@@ -105,8 +128,10 @@ fn run(args: &[OsString]) -> Result<i32, String> {
 
 /// Everything before the tool starts: the checks, a fresh read of the
 /// org's settings and the key's models, and the tile's setup. The script
-/// that starts the tool, or the sentence that says why it cannot.
-fn prepare(t: Tool, home: &Path) -> Result<String, String> {
+/// that starts the tool (POSIX; on Windows a batch script that also
+/// carries `rest`, the person's arguments), or the sentence that says why
+/// it cannot.
+fn prepare(t: Tool, home: &Path, rest: &[OsString]) -> Result<String, String> {
     let dir = config_dir(home);
     crate::custom::init(dir.clone());
     settings::init(dir.clone());
@@ -145,7 +170,13 @@ fn prepare(t: Tool, home: &Path) -> Result<String, String> {
     let _lock = setup_lock(&dir)?;
     let host = Terminal { home: home.to_path_buf() };
     let person = (t == Tool::Code).then(|| claude_code::person_pins(|k| std::env::var(k).ok()));
-    let script = session_script(&host, t, &models, &settings.target, &Start { work: None, clear: false, person, title: true })?;
+    #[cfg(unix)]
+    let script = {
+        let _ = rest;
+        session_script(&host, t, &models, &settings.target, &Start { work: None, clear: false, person, title: true })?
+    };
+    #[cfg(windows)]
+    let script = batch(&super::win::session(&host, t, &models, &settings.target, person.unwrap_or_default(), rest)?)?;
     if let Some(n) = crate::custom::take_notice(key(t)) {
         host.notice(key(t), &n);
     }
@@ -217,6 +248,7 @@ const CODEX_CONFIG_REFUSED: [&str; 9] = [
 ];
 
 /// Where the command stands, for the launcher's Open tab.
+#[cfg(unix)]
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
@@ -235,6 +267,7 @@ pub enum Status {
 /// binary (so a moved app is found again), and ~/.local/bin/consus to that,
 /// made once. A `consus` there that is not the launcher's link is never
 /// replaced. Not from a disk image or a translocated copy, which go away.
+#[cfg(unix)]
 pub fn install(home: &Path) -> Result<(), String> {
     if config::this_binary().is_ok_and(|e| transient(&e)) {
         return Ok(());
@@ -246,7 +279,7 @@ pub fn install(home: &Path) -> Result<(), String> {
     match fs::symlink_metadata(&outer) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let dir = home.join(BIN_DIR);
+            let dir = bin_dir(home);
             fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             // symlink() fails when the name exists, so a `consus` made in the
             // meantime is never replaced.
@@ -256,22 +289,25 @@ pub fn install(home: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 fn link_path(home: &Path) -> PathBuf {
-    home.join(BIN_DIR).join(NAME)
+    bin_dir(home).join(NAME)
 }
 
 /// Whether ~/.local/bin/consus is the launcher's own link.
+#[cfg(unix)]
 fn ours(home: &Path) -> bool {
     fs::read_link(link_path(home)).is_ok_and(|t| t == config_dir(home).join(NAME))
 }
 
 /// The status, given what the login shell finds for `consus` (None: nothing).
+#[cfg(unix)]
 fn status_with(home: &Path, shell: &str, found: Option<PathBuf>) -> Status {
     let link = link_path(home);
     if !ours(home) {
         return match fs::symlink_metadata(&link) {
             Ok(_) => Status::Taken { path: link.display().to_string() },
-            Err(_) => Status::Failed { message: format!("The launcher could not put the consus command in {}.", home.join(BIN_DIR).display()) },
+            Err(_) => Status::Failed { message: format!("The launcher could not put the consus command in {}.", bin_dir(home).display()) },
         };
     }
     match found {
@@ -287,6 +323,7 @@ fn status_with(home: &Path, shell: &str, found: Option<PathBuf>) -> Status {
 /// The line that puts ~/.local/bin on PATH, for the person's shell, and the
 /// file it goes in. Shown, never written: the launcher does not edit shell
 /// startup files.
+#[cfg(unix)]
 fn path_line(shell: &str) -> (&'static str, Option<&'static str>) {
     match Path::new(shell).file_name().and_then(|n| n.to_str()).unwrap_or("zsh") {
         "fish" => ("fish_add_path $HOME/.local/bin", None),
@@ -296,9 +333,214 @@ fn path_line(shell: &str) -> (&'static str, Option<&'static str>) {
 }
 
 /// The command's status, asking the login shell where `consus` is.
+#[cfg(unix)]
 pub fn status(home: &Path) -> Status {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     status_with(home, &shell, shell_lookup(NAME))
+}
+
+// Windows. The launcher is a windowed program there: started from a
+// terminal it has no console, and cmd does not wait for it. So `consus` is
+// a small batch file, consus.cmd in %USERPROFILE%\.local\bin (where Claude
+// Code's installer puts claude.exe), which runs the launcher with
+// WIN_FLAG. The launcher does the same setup as on macOS and writes a
+// batch script that starts the tool; consus.cmd then runs that script in
+// the person's own terminal, so the tool has their console, Ctrl+C and
+// exit code, as the shell's exec gives it on macOS. Errors and notices are
+// lines in that script. The script holds no key: Claude Code and Codex get
+// it from the key helper, as on macOS.
+
+/// The argument that tells the launcher it runs for consus.cmd, followed by
+/// where to write the script and the person's arguments.
+#[cfg_attr(unix, allow(dead_code))]
+pub const WIN_FLAG: &str = "--consus-command";
+
+/// In every consus.cmd the launcher wrote: another one is never replaced.
+#[cfg_attr(unix, allow(dead_code))]
+const SHIM_MARK: &str = "rem consus: written by Consus Launcher";
+
+/// What starts the tool on Windows (win::session): the variables to remove
+/// and to set, then the program and its arguments, the launcher's first.
+#[cfg_attr(unix, allow(dead_code))]
+pub(super) struct Session {
+    pub title: &'static str,
+    pub unset: Vec<String>,
+    pub set: Vec<(String, String)>,
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+}
+
+/// Notices raised while setting up, printed by the script (the launcher
+/// itself has no console on Windows).
+#[cfg(windows)]
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A value inside `set "K=V"` or a quoted path: cmd reads quotes, line
+/// breaks and percent signs; the first two are refused, the last doubled.
+#[cfg_attr(unix, allow(dead_code))]
+fn batch_value(s: &str) -> Result<String, String> {
+    if s.chars().any(|c| c == '"' || c.is_control()) {
+        return Err(format!("{s} has a character the consus command cannot pass on Windows."));
+    }
+    Ok(s.replace('%', "%%"))
+}
+
+/// One argument for the tool, quoted as Windows programs split their
+/// command line, written in a batch file. A .cmd tool (npm's) is started
+/// with `call`, which reads percent signs and carets a second time, so
+/// those are refused for it rather than escaped twice.
+#[cfg_attr(unix, allow(dead_code))]
+fn batch_arg(a: &OsString, call: bool) -> Result<String, String> {
+    let s = a.to_str().ok_or("An argument is not valid text.")?;
+    if s.chars().any(|c| c == '"' || c.is_control()) || (call && s.contains(['%', '^'])) {
+        return Err("On Windows, consus cannot pass this argument on. Use claude or codex itself for it.".into());
+    }
+    // Backslashes before the closing quote would escape it: doubled.
+    let trailing = s.len() - s.trim_end_matches('\\').len();
+    Ok(format!("\"{}{}\"", s.replace('%', "%%"), "\\".repeat(trailing)))
+}
+
+/// A line of text for `echo(`, with what cmd would read escaped.
+#[cfg_attr(unix, allow(dead_code))]
+fn echo_text(line: &str) -> String {
+    let mut out = String::new();
+    for c in line.chars().filter(|c| !c.is_control()) {
+        match c {
+            '^' | '&' | '|' | '<' | '>' => {
+                out.push('^');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// A script that only prints `text` (to stderr unless the code is 0) and
+/// exits with `code`.
+#[cfg_attr(unix, allow(dead_code))]
+fn say(text: &str, code: i32) -> String {
+    let to = if code == 0 { "" } else { "1>&2 " };
+    let mut s = String::from("@echo off\r\n");
+    for l in text.lines() {
+        s.push_str(&format!("{to}echo({}\r\n", echo_text(l)));
+    }
+    s.push_str(&format!("exit /b {code}\r\n"));
+    s
+}
+
+/// The script that starts the tool: notices, the variables, the title,
+/// the tool, and its exit code.
+#[cfg_attr(unix, allow(dead_code))]
+fn batch_with(session: &Session, notices: &[String]) -> Result<String, String> {
+    let call = session.program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let mut s = String::from("@echo off\r\n");
+    for n in notices {
+        s.push_str(&format!("1>&2 echo(consus: {}\r\n", echo_text(n)));
+    }
+    for k in &session.unset {
+        if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("The variable {k} has a name the consus command cannot clear on Windows."));
+        }
+        s.push_str(&format!("set \"{k}=\"\r\n"));
+    }
+    for (k, v) in &session.set {
+        s.push_str(&format!("set \"{k}={}\"\r\n", batch_value(v)?));
+    }
+    s.push_str(&format!("title {}\r\n", echo_text(session.title)));
+    let program = session.program.to_str().ok_or("The tool's path is not valid text.")?;
+    let mut line = format!("{}\"{}\"", if call { "call " } else { "" }, batch_value(program)?);
+    for a in &session.args {
+        line.push(' ');
+        line.push_str(&batch_arg(a, call)?);
+    }
+    s.push_str(&line);
+    s.push_str("\r\nexit /b %ERRORLEVEL%\r\n");
+    Ok(s)
+}
+
+#[cfg(windows)]
+fn batch(session: &Session) -> Result<String, String> {
+    let notices = std::mem::take(&mut *NOTICES.lock().unwrap());
+    batch_with(session, &notices)
+}
+
+/// consus.cmd, for the launcher at `exe`. It switches the console to UTF-8
+/// while it runs, so paths and arguments in any language pass, and puts
+/// the person's code page back after. Its variables end with it.
+#[cfg_attr(unix, allow(dead_code))]
+fn shim(exe: &Path) -> Result<String, String> {
+    let exe = batch_value(exe.to_str().ok_or("The launcher's path is not valid text.")?)?;
+    Ok([
+        "@echo off",
+        SHIM_MARK,
+        "rem at each start. It runs the launcher to set up the tool, then the tool.",
+        "setlocal",
+        "for /f \"tokens=2 delims=:.\" %%c in ('chcp') do set \"CONSUS_CP=%%c\"",
+        "chcp 65001 >nul",
+        "set \"CONSUS_SCRIPT=%TEMP%\\consus-%RANDOM%-%RANDOM%.cmd\"",
+        "del \"%CONSUS_SCRIPT%\" >nul 2>&1",
+        &format!("\"{exe}\" {WIN_FLAG} \"%CONSUS_SCRIPT%\" %*"),
+        "if exist \"%CONSUS_SCRIPT%\" (call \"%CONSUS_SCRIPT%\") else (1>&2 echo consus: Consus Launcher could not be started. Open it once, then try again.& cmd /c exit 1)",
+        "set \"CONSUS_EXIT=%ERRORLEVEL%\"",
+        "del \"%CONSUS_SCRIPT%\" >nul 2>&1",
+        "chcp %CONSUS_CP% >nul",
+        "exit /b %CONSUS_EXIT%",
+        "",
+    ]
+    .join("\r\n"))
+}
+
+/// consus.cmd in %USERPROFILE%\.local\bin, rewritten at each launcher start
+/// so a moved or updated launcher is found. Never over another program's
+/// `consus` in that folder. The folder is not added to PATH: the launcher
+/// edits no one's settings for it, as on macOS.
+#[cfg(windows)]
+pub fn install(home: &Path) -> Result<(), String> {
+    install_in(&bin_dir(home), &config::this_binary()?)
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn install_in(dir: &Path, exe: &Path) -> Result<(), String> {
+    if ["consus.exe", "consus.bat", "consus.com", "consus.ps1"].iter().any(|n| dir.join(n).exists()) {
+        return Ok(());
+    }
+    let path = dir.join("consus.cmd");
+    let body = shim(exe)?;
+    match fs::read(&path) {
+        Ok(b) if b == body.as_bytes() => return Ok(()),
+        Ok(b) if !String::from_utf8_lossy(&b).contains(SHIM_MARK) => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = dir.join("consus.cmd.new");
+    fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Run by consus.cmd: writes the script to the path it was given and
+/// returns 0, or 1 when nothing could be written (consus.cmd then says so).
+#[cfg(windows)]
+pub fn main_win() -> i32 {
+    let mut a = std::env::args_os().skip(2);
+    let Some(out) = a.next().map(PathBuf::from).filter(|p| p.is_absolute()) else {
+        return 1;
+    };
+    let args: Vec<OsString> = a.collect();
+    let body = match parse(&args) {
+        Err((code, text)) => say(&text, code),
+        Ok((t, rest)) => refused(t, rest)
+            .map_or(Ok(()), Err)
+            .and_then(|()| {
+                let home = super::win::env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
+                prepare(t, &home, rest)
+            })
+            .unwrap_or_else(|m| say(&format!("consus: {m}"), 1)),
+    };
+    i32::from(fs::write(&out, body).is_err())
 }
 
 #[cfg(test)]
@@ -361,6 +603,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_link_is_made_once_and_never_replaces_another_consus() {
         let home = temp_home("link");
@@ -380,7 +623,7 @@ mod tests {
 
         // Someone else's consus stays as it is.
         let other = temp_home("other");
-        fs::create_dir_all(other.join(BIN_DIR)).unwrap();
+        fs::create_dir_all(bin_dir(&other)).unwrap();
         fs::write(link_path(&other), "#!/bin/sh\necho mine\n").unwrap();
         install(&other).unwrap();
         assert_eq!(fs::read_to_string(link_path(&other)).unwrap(), "#!/bin/sh\necho mine\n");
@@ -389,6 +632,87 @@ mod tests {
         let _ = fs::remove_dir_all(&other);
     }
 
+    #[test]
+    fn windows_arguments_are_quoted_as_programs_split_them() {
+        let a = |s: &str, call: bool| batch_arg(&OsString::from(s), call);
+        assert_eq!(a("fix the bug & ship", false).unwrap(), "\"fix the bug & ship\"");
+        assert_eq!(a("C:\\dir\\", false).unwrap(), "\"C:\\dir\\\\\"", "a trailing backslash would escape the quote");
+        assert_eq!(a("100%", false).unwrap(), "\"100%%\"");
+        assert_eq!(a("", false).unwrap(), "\"\"");
+        assert!(a("say \"hi\"", false).is_err());
+        assert!(a("two\nlines", false).is_err());
+        assert!(a("100%", true).is_err(), "call reads % twice");
+        assert!(a("a^b", true).is_err(), "call doubles carets");
+        assert!(a("a^b", false).is_ok());
+    }
+
+    #[test]
+    fn the_windows_script_sets_up_and_starts_the_tool() {
+        let session = Session {
+            title: "Consus - Claude Code",
+            unset: vec!["ANTHROPIC_API_KEY".into(), "CLAUDE_CONFIG_DIR".into()],
+            set: vec![("CLAUDE_CONFIG_DIR".into(), "C:\\Users\\ken\\.claude-consus-gateway".into())],
+            program: PathBuf::from("C:\\Users\\ken\\.local\\bin\\claude.exe"),
+            args: os(&["--settings", "C:\\s.json", "fix it"]),
+        };
+        let s = batch_with(&session, &["Codex could not list its models.".into()]).unwrap();
+        assert_eq!(
+            s,
+            "@echo off\r\n\
+             1>&2 echo(consus: Codex could not list its models.\r\n\
+             set \"ANTHROPIC_API_KEY=\"\r\n\
+             set \"CLAUDE_CONFIG_DIR=\"\r\n\
+             set \"CLAUDE_CONFIG_DIR=C:\\Users\\ken\\.claude-consus-gateway\"\r\n\
+             title Consus - Claude Code\r\n\
+             \"C:\\Users\\ken\\.local\\bin\\claude.exe\" \"--settings\" \"C:\\s.json\" \"fix it\"\r\n\
+             exit /b %ERRORLEVEL%\r\n"
+        );
+        // npm's .cmd needs call; a variable name cmd would misread is refused.
+        let npm = Session { program: PathBuf::from("C:\\npm\\codex.cmd"), args: vec![], ..session };
+        assert!(batch_with(&npm, &[]).unwrap().contains("call \"C:\\npm\\codex.cmd\"\r\n"));
+        let odd = Session { unset: vec!["CLAUDE_X&calc".into()], ..npm };
+        assert!(batch_with(&odd, &[]).is_err());
+    }
+
+    #[test]
+    fn what_the_windows_script_prints_is_escaped() {
+        assert_eq!(echo_text("a & b | c > d < e ^ 5%"), "a ^& b ^| c ^> d ^< e ^^ 5%%");
+        assert_eq!(say("Usage: x\nmore", 0), "@echo off\r\necho(Usage: x\r\necho(more\r\nexit /b 0\r\n");
+        assert_eq!(say("consus: no", 2), "@echo off\r\n1>&2 echo(consus: no\r\nexit /b 2\r\n");
+    }
+
+    #[test]
+    fn consus_cmd_runs_the_launcher_then_its_script() {
+        let s = shim(Path::new("C:\\Program Files\\Consus Launcher\\consus-launcher.exe")).unwrap();
+        assert!(s.contains(SHIM_MARK));
+        assert!(s.contains("\"C:\\Program Files\\Consus Launcher\\consus-launcher.exe\" --consus-command \"%CONSUS_SCRIPT%\" %*\r\n"));
+        assert!(s.contains("call \"%CONSUS_SCRIPT%\""));
+        assert!(s.ends_with("exit /b %CONSUS_EXIT%\r\n"));
+        assert!(shim(Path::new("C:\\a\"b\\x.exe")).is_err());
+    }
+
+    #[test]
+    fn consus_cmd_follows_the_launcher_and_never_replaces_another_consus() {
+        let dir = temp_home("shim").join("bin");
+        install_in(&dir, Path::new("C:\\old\\consus-launcher.exe")).unwrap();
+        assert!(fs::read_to_string(dir.join("consus.cmd")).unwrap().contains("C:\\old\\"));
+        install_in(&dir, Path::new("C:\\new\\consus-launcher.exe")).unwrap();
+        assert!(fs::read_to_string(dir.join("consus.cmd")).unwrap().contains("C:\\new\\"), "ours is rewritten");
+
+        fs::write(dir.join("consus.cmd"), "@echo mine\r\n").unwrap();
+        install_in(&dir, Path::new("C:\\new\\consus-launcher.exe")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("consus.cmd")).unwrap(), "@echo mine\r\n");
+
+        let other = temp_home("shim-exe").join("bin");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("consus.exe"), "").unwrap();
+        install_in(&other, Path::new("C:\\new\\consus-launcher.exe")).unwrap();
+        assert!(!other.join("consus.cmd").exists());
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+        let _ = fs::remove_dir_all(other.parent().unwrap());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn usage_and_unknown_tools_start_nothing() {
         assert_eq!(run(&os(&[])), Ok(2));
