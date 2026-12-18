@@ -43,16 +43,42 @@ pub fn select_models(models_json: &Value, t: &Target) -> Vec<Value> {
 }
 
 /// Where Claude Desktop's gateway mode keeps its config. On Windows the app
-/// reads %LOCALAPPDATA%\Claude-3p itself (checked in the app's code, 2026-09-25).
+/// reads %LOCALAPPDATA%\Claude-3p itself (checked in the app's code, 2026-09-25,
+/// and again 2026-12-18), so that folder, as before; only for a
+/// Consus copy's home (tools/dual_win.rs), which the copy starts with
+/// LOCALAPPDATA pointed at its AppData\Local, the same folder in that home.
 pub(crate) fn profile_dir(home: &Path) -> PathBuf {
-    if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData").join("Local"))
-            .join("Claude-3p")
-    } else {
-        home.join("Library/Application Support/Claude-3p")
+    profile_dir_on(home, cfg!(windows), std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+}
+
+/// Whether `home` is a Consus copy's home on Windows (dual_win.rs's
+/// `.consus-launcher\homes\<App>`). Every other home is the person's.
+fn copy_home(home: &Path) -> bool {
+    let parts: Vec<String> = home.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    parts.len() >= 3 && parts[parts.len() - 3] == ".consus-launcher" && parts[parts.len() - 2] == "homes"
+}
+
+fn profile_dir_on(home: &Path, windows: bool, local: Option<PathBuf>) -> PathBuf {
+    if !windows {
+        return home.join("Library/Application Support/Claude-3p");
     }
+    match local {
+        Some(local) if !copy_home(home) => local,
+        _ => home.join("AppData").join("Local"),
+    }
+    .join("Claude-3p")
+}
+
+#[cfg(test)]
+#[test]
+fn a_copys_home_keeps_its_own_claude_settings_on_windows() {
+    let local = Some(PathBuf::from("D:/Local"));
+    for theirs in ["C:/Users/pat", "C:/Users/someone-else", "/tmp/test-home"] {
+        assert_eq!(profile_dir_on(Path::new(theirs), true, local.clone()), Path::new("D:/Local/Claude-3p"), "as before: {theirs}");
+    }
+    let copy = Path::new("C:/Users/pat/.consus-launcher/homes/Claude");
+    assert_eq!(profile_dir_on(copy, true, local), copy.join("AppData").join("Local").join("Claude-3p"), "never the person's");
+    assert_eq!(profile_dir_on(Path::new("/u"), false, None), Path::new("/u/Library/Application Support/Claude-3p"));
 }
 
 fn library_dir(home: &Path) -> PathBuf {
