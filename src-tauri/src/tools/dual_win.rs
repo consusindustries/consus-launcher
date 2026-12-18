@@ -1,5 +1,4 @@
-// Dual mode on Windows (Cargo feature `windows-dual`, off by default until
-// it has been run on Windows): Claude and ChatGPT open as Consus copies
+// Dual mode on Windows: Claude and ChatGPT open as Consus copies
 // beside the person's own, as tools/dual.rs does on macOS.
 //
 // Unlike macOS there is no copy of the app. Both are Store packages, which
@@ -33,7 +32,7 @@
 
 // Built everywhere so its tests run on macOS; used only by Windows builds
 // with the feature.
-#![cfg_attr(not(all(windows, feature = "windows-dual")), allow(dead_code))]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 

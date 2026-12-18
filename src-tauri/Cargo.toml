@@ -53,8 +53,3 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
-
-[features]
-# Dual mode on Windows (src/tools/dual_win.rs): off until it has been run
-# on Windows.
-windows-dual = []

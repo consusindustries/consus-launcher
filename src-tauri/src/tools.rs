@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::Target;
 
-#[cfg(any(target_os = "macos", all(windows, feature = "windows-dual")))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod command;
 mod connectors;
 mod dual;
@@ -1009,9 +1009,8 @@ fn dual(s: &settings::Settings) -> bool {
     cfg!(target_os = "macos") && s.mode == settings::Mode::Dual
 }
 
-/// Dual mode on Windows (tools/dual_win.rs): only in a build with the
-/// `windows-dual` feature, which stays off until it has been run on Windows.
-#[cfg(all(windows, feature = "windows-dual"))]
+/// Dual mode on Windows (tools/dual_win.rs).
+#[cfg(windows)]
 fn win_dual(s: &settings::Settings) -> bool {
     s.mode == settings::Mode::Dual
 }
@@ -1019,7 +1018,7 @@ fn win_dual(s: &settings::Settings) -> bool {
 /// Windows dual mode: why the tile is greyed, when IT's settings for the
 /// app reach every copy of it; None otherwise.
 fn win_copy_lock(s: Option<&settings::Settings>, t: Tool) -> Option<String> {
-    #[cfg(all(windows, feature = "windows-dual"))]
+    #[cfg(windows)]
     if s.is_some_and(win_dual) && app_spec(t).is_some() && win::copy_locked(t) {
         return Some(win::copy_locked_here(t));
     }
@@ -1031,7 +1030,7 @@ fn win_copy_lock(s: Option<&settings::Settings>, t: Tool) -> Option<String> {
 /// locked mode wrote to the person's own Claude or ChatGPT goes, only while
 /// that app is closed (it writes its settings back as it quits); otherwise
 /// the next start or launch tries again.
-#[cfg(all(windows, feature = "windows-dual"))]
+#[cfg(windows)]
 fn leave_own_app(app: &AppHandle, t: Tool, home: &Path, catalog: &Path) {
     if holds_launcher_config(home, t) && !win::own_app_running(t) {
         codex_logout(app, home, t);
@@ -1043,7 +1042,7 @@ fn leave_own_app(app: &AppHandle, t: Tool, home: &Path, catalog: &Path) {
 /// settings, the person's own apps are left as dual mode wants them, and a
 /// copy no longer wanted (locked mode, or its tool turned off) is retired
 /// once it is closed.
-#[cfg(all(windows, feature = "windows-dual"))]
+#[cfg(windows)]
 fn settle_win_copies(app: &AppHandle, s: &settings::Settings, home: &Path, catalog: &Path) {
     for t in [Tool::Desktop, Tool::ChatGpt] {
         if win_dual(s) {
@@ -1437,7 +1436,7 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
         connector_notice(&app, t);
         return launched;
     }
-    #[cfg(all(windows, feature = "windows-dual"))]
+    #[cfg(windows)]
     if win_dual(&settings) && app_spec(t).is_some() {
         if let Ok((home, catalog)) = removal_paths(&app) {
             leave_own_app(&app, t, &home, &catalog);
@@ -1474,7 +1473,7 @@ pub fn set_up_command(app: &AppHandle) {
     }
     // consus.cmd (command.rs, Windows); no Open tab note yet: on Windows
     // the tiles' "new window" button that note also shows is not built.
-    #[cfg(all(windows, feature = "windows-dual"))]
+    #[cfg(windows)]
     if let Some(home) = app.home() {
         if let Err(e) = command::install(&home) {
             eprintln!("consus command: {e}");
@@ -1696,18 +1695,18 @@ pub async fn connector_notices(set_up: Vec<String>) -> Vec<Value> {
 pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
     let (home, catalog) = removal_paths(&app)?;
     let dual_mode = settings::current().is_ok_and(|s| dual(&s));
-    #[cfg(all(windows, feature = "windows-dual"))]
+    #[cfg(windows)]
     let win_dual_mode = settings::current().is_ok_and(|s| win_dual(&s));
     TOOLS
         .into_iter()
         .map(|t| {
             // The Consus copies, by their pids only, whatever the mode.
             let copy = sign_out_copy(&app, t);
-            #[cfg(all(windows, feature = "windows-dual"))]
+            #[cfg(windows)]
             let copy = copy.and(if app_spec(t).is_some() { win::sign_out_copy(t) } else { Ok(()) });
             // Windows dual mode: the person's own app keeps running; the
             // launcher's settings leave it only while it is closed.
-            #[cfg(all(windows, feature = "windows-dual"))]
+            #[cfg(windows)]
             if win_dual_mode && app_spec(t).is_some() {
                 leave_own_app(&app, t, &home, &catalog);
                 return copy;
@@ -1790,7 +1789,7 @@ pub fn remove_turned_off(app: &AppHandle) {
         }
     }
     settle_copies(app, &s, &home);
-    #[cfg(all(windows, feature = "windows-dual"))]
+    #[cfg(windows)]
     settle_win_copies(app, &s, &home, &catalog);
 }
 

@@ -628,7 +628,6 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
 /// own .claude/settings.json cannot override; Codex gets its key from the
 /// helper, never from a variable a folder's config could hand on, and the
 /// person's own CONSUS_API_KEY is cleared for the same reason.
-#[cfg(feature = "windows-dual")]
 pub(super) fn session(
     host: &dyn super::Host,
     t: Tool,
@@ -707,14 +706,12 @@ pub(super) fn session(
 // found, started and closed by their own data folder only. The person's own
 // app is never quit, counted or written to here while it runs.
 
-#[cfg(feature = "windows-dual")]
 use super::dual_win::{self, WinCopy};
 
 /// Every process running from the app's install folder, as (pid, parent,
 /// command line): the copy's and the person's own, told apart by
 /// WinCopy::is_ours. By folder, not by name, which would also find Claude
 /// Code's claude.exe.
-#[cfg(feature = "windows-dual")]
 fn app_rows(t: Tool) -> Vec<(u32, u32, String)> {
     let Some(dir) = app_dir(t) else {
         return Vec::new();
@@ -723,7 +720,6 @@ fn app_rows(t: Tool) -> Vec<(u32, u32, String)> {
     out.map(|o| dual_win::parse_rows(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
 }
 
-#[cfg(feature = "windows-dual")]
 fn win_copy(t: Tool) -> Result<WinCopy, String> {
     let person = env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
     WinCopy::of(&person, t).ok_or_else(|| format!("{} is not a desktop app.", name(t)))
@@ -731,7 +727,6 @@ fn win_copy(t: Tool) -> Result<WinCopy, String> {
 
 /// Whether IT set the app up for this whole computer: then, as on macOS, no
 /// copy is started (every copy would read IT's settings).
-#[cfg(feature = "windows-dual")]
 pub fn copy_locked(t: Tool) -> bool {
     match t {
         Tool::Desktop => claude_desktop_policy(),
@@ -741,14 +736,12 @@ pub fn copy_locked(t: Tool) -> bool {
 }
 
 /// Why the tile is greyed under copy_locked.
-#[cfg(feature = "windows-dual")]
 pub fn copy_locked_here(t: Tool) -> String {
     format!("Your IT team's settings for {} on this computer apply to every copy of it, so the launcher does not open a Consus copy.", name(t))
 }
 
 /// Whether the person's own app is open: a process in its folder that is
 /// not the copy's.
-#[cfg(feature = "windows-dual")]
 pub fn own_app_running(t: Tool) -> bool {
     let Ok(copy) = win_copy(t) else {
         return false;
@@ -757,7 +750,6 @@ pub fn own_app_running(t: Tool) -> bool {
 }
 
 /// Closes the copy's processes, asked first, then ended. Whether all are gone.
-#[cfg(feature = "windows-dual")]
 fn close_copy(t: Tool, copy: &WinCopy) -> bool {
     for force in [false, true] {
         let pids = dual_win::copy_pids(copy, &app_rows(t));
@@ -778,7 +770,6 @@ fn close_copy(t: Tool, copy: &WinCopy) -> bool {
 }
 
 /// Opens the Consus copy of Claude or ChatGPT beside the person's own.
-#[cfg(feature = "windows-dual")]
 pub fn launch_copy(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Result<(), String> {
     let copy = win_copy(t)?;
     let installed = match t {
@@ -864,7 +855,6 @@ pub fn launch_copy(app: AppHandle, t: Tool, models: &Value, target: &Target) -> 
 }
 
 /// The settings the launcher wrote into the copy's home go; its chats stay.
-#[cfg(feature = "windows-dual")]
 fn remove_copy_settings(t: Tool, copy: &WinCopy) -> Result<(), String> {
     match t {
         Tool::Desktop => config::remove_claude_desktop(&copy.home),
@@ -881,7 +871,6 @@ fn remove_copy_settings(t: Tool, copy: &WinCopy) -> Result<(), String> {
 
 /// At sign out, whatever the mode: the copy, if open, is closed by its own
 /// pids, then its settings go. Nothing when there never was one.
-#[cfg(feature = "windows-dual")]
 pub fn sign_out_copy(t: Tool) -> Result<(), String> {
     let copy = win_copy(t)?;
     if !copy.home.exists() {
@@ -895,7 +884,6 @@ pub fn sign_out_copy(t: Tool) -> Result<(), String> {
 
 /// A copy no longer wanted (locked mode, or its tool turned off) loses its
 /// settings once it is closed; while it runs, the next start tries again.
-#[cfg(feature = "windows-dual")]
 pub fn retire_copy(t: Tool) {
     let Ok(copy) = win_copy(t) else {
         return;
@@ -911,7 +899,6 @@ pub fn terminate(mine: &[Running]) {
     for r in mine {
         // A Consus copy by its own processes: its first pid may have handed
         // off to another.
-        #[cfg(feature = "windows-dual")]
         if r.copy {
             if let Ok(c) = win_copy(r.tool) {
                 close_copy(r.tool, &c);

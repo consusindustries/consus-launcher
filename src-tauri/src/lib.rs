@@ -55,7 +55,7 @@ pub fn run() {
         std::process::exit(tools::command::main());
     }
     // Run by consus.cmd (Windows; tools/command.rs).
-    #[cfg(all(windows, feature = "windows-dual"))]
+    #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|a| a == tools::command::WIN_FLAG) {
         std::process::exit(tools::command::main_win());
     }

@@ -1,5 +1,4 @@
-// The `consus` command (macOS; on Windows behind the windows-dual build
-// switch, see "Windows" below): `consus claude` and `consus codex` start
+// The `consus` command (macOS and Windows, see "Windows" below): `consus claude` and `consus codex` start
 // Claude Code or Codex, set up for Consus, in the terminal and folder the
 // person is in. `claude` and `codex` themselves stay the person's own.
 //
