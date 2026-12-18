@@ -1,5 +1,17 @@
 #!/bin/sh
 # consus for Git Bash and other shells that run only commands without an
-# extension. Installed with Consus Launcher beside consus.cmd, which it runs.
+# extension. Installed with Consus Launcher beside consus.cmd and does what
+# it does, but runs the launcher itself: through consus.cmd, cmd would read
+# the arguments a second time. The script the launcher writes carries them.
 basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
-exec "$basedir/consus.cmd" "$@"
+script=$(cygpath -w "/tmp/consus-$$-$RANDOM.cmd") || exit 1
+rm -f "$script"
+"$basedir/../consus-launcher.exe" --consus-command "$script" "$@"
+if [ ! -f "$script" ]; then
+  echo "consus: Consus Launcher could not be started. Open it once, then try again." >&2
+  exit 1
+fi
+cmd.exe //d //c "$script"
+code=$?
+rm -f "$script"
+exit $code

@@ -415,16 +415,25 @@ fn echo_text(line: &str) -> String {
     out
 }
 
+/// The start of every script: the console switches to UTF-8 while it runs,
+/// so paths and arguments in any language pass (cmd reads each line of a
+/// batch file in the code page of that moment), and END puts the person's
+/// code page back. Both lines are plain ASCII.
+#[cfg_attr(unix, allow(dead_code))]
+const START: &str = "@echo off\r\nfor /f \"tokens=2 delims=:.\" %%c in ('chcp') do set \"CONSUS_CP=%%c\"\r\nchcp 65001 >nul\r\n";
+#[cfg_attr(unix, allow(dead_code))]
+const END: &str = "chcp %CONSUS_CP% >nul\r\nexit /b %CONSUS_EXIT%\r\n";
+
 /// A script that only prints `text` (to stderr unless the code is 0) and
 /// exits with `code`.
 #[cfg_attr(unix, allow(dead_code))]
 fn say(text: &str, code: i32) -> String {
     let to = if code == 0 { "" } else { "1>&2 " };
-    let mut s = String::from("@echo off\r\n");
+    let mut s = String::from(START);
     for l in text.lines() {
         s.push_str(&format!("{to}echo({}\r\n", echo_text(l)));
     }
-    s.push_str(&format!("exit /b {code}\r\n"));
+    s.push_str(&format!("set \"CONSUS_EXIT={code}\"\r\n{END}"));
     s
 }
 
@@ -433,7 +442,7 @@ fn say(text: &str, code: i32) -> String {
 #[cfg_attr(unix, allow(dead_code))]
 fn batch_with(session: &Session, notices: &[String]) -> Result<String, String> {
     let call = session.program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut s = String::from("@echo off\r\n");
+    let mut s = String::from(START);
     for n in notices {
         s.push_str(&format!("1>&2 echo(consus: {}\r\n", echo_text(n)));
     }
@@ -454,7 +463,8 @@ fn batch_with(session: &Session, notices: &[String]) -> Result<String, String> {
         line.push_str(&batch_arg(a, call)?);
     }
     s.push_str(&line);
-    s.push_str("\r\nexit /b %ERRORLEVEL%\r\n");
+    s.push_str("\r\nset \"CONSUS_EXIT=%ERRORLEVEL%\"\r\n");
+    s.push_str(END);
     Ok(s)
 }
 
@@ -470,9 +480,7 @@ fn batch(session: &Session) -> Result<String, String> {
 const INSTALLED_EXE: &str = "%~dp0..\\consus-launcher.exe";
 
 /// consus.cmd, as installer/consus.cmd holds it (a test keeps the two the
-/// same). It switches the console to UTF-8 while it runs, so paths and
-/// arguments in any language pass, and puts the person's code page back
-/// after. Its variables end with it.
+/// same). Its variables end with it.
 #[cfg(test)]
 fn shim(exe: &str) -> String {
     [
@@ -480,15 +488,12 @@ fn shim(exe: &str) -> String {
         "rem consus: installed with Consus Launcher, which reads it nowhere else.",
         "rem It runs the launcher to set up the tool, then the tool.",
         "setlocal",
-        "for /f \"tokens=2 delims=:.\" %%c in ('chcp') do set \"CONSUS_CP=%%c\"",
-        "chcp 65001 >nul",
         "set \"CONSUS_SCRIPT=%TEMP%\\consus-%RANDOM%-%RANDOM%.cmd\"",
         "del \"%CONSUS_SCRIPT%\" >nul 2>&1",
         &format!("\"{exe}\" {WIN_FLAG} \"%CONSUS_SCRIPT%\" %*"),
         "if exist \"%CONSUS_SCRIPT%\" (call \"%CONSUS_SCRIPT%\") else (1>&2 echo consus: Consus Launcher could not be started. Open it once, then try again.& cmd /c exit 1)",
         "set \"CONSUS_EXIT=%ERRORLEVEL%\"",
         "del \"%CONSUS_SCRIPT%\" >nul 2>&1",
-        "chcp %CONSUS_CP% >nul",
         "exit /b %CONSUS_EXIT%",
         "",
     ]
@@ -633,14 +638,16 @@ mod tests {
         let s = batch_with(&session, &["Codex could not list its models.".into()]).unwrap();
         assert_eq!(
             s,
-            "@echo off\r\n\
+            format!(
+                "{START}\
              1>&2 echo(consus: Codex could not list its models.\r\n\
              set \"ANTHROPIC_API_KEY=\"\r\n\
              set \"CLAUDE_CONFIG_DIR=\"\r\n\
              set \"CLAUDE_CONFIG_DIR=C:\\Users\\ken\\.claude-consus-gateway\"\r\n\
              title Consus - Claude Code\r\n\
              \"C:\\Users\\ken\\.local\\bin\\claude.exe\" \"--settings\" \"C:\\s.json\" \"fix it\"\r\n\
-             exit /b %ERRORLEVEL%\r\n"
+             set \"CONSUS_EXIT=%ERRORLEVEL%\"\r\n{END}"
+            )
         );
         // npm's .cmd needs call; a variable name cmd would misread is refused.
         let npm = Session { program: PathBuf::from("C:\\npm\\codex.cmd"), args: vec![], ..session };
@@ -652,8 +659,9 @@ mod tests {
     #[test]
     fn what_the_windows_script_prints_is_escaped() {
         assert_eq!(echo_text("a & b | c > d < e ^ 5%"), "a ^& b ^| c ^> d ^< e ^^ 5%%");
-        assert_eq!(say("Usage: x\nmore", 0), "@echo off\r\necho(Usage: x\r\necho(more\r\nexit /b 0\r\n");
-        assert_eq!(say("consus: no", 2), "@echo off\r\n1>&2 echo(consus: no\r\nexit /b 2\r\n");
+        assert_eq!(say("Usage: x\nmore", 0), format!("{START}echo(Usage: x\r\necho(more\r\nset \"CONSUS_EXIT=0\"\r\n{END}"));
+        assert_eq!(say("consus: no", 2), format!("{START}1>&2 echo(consus: no\r\nset \"CONSUS_EXIT=2\"\r\n{END}"));
+        assert!(START.is_ascii() && END.is_ascii());
     }
 
     #[test]
@@ -673,7 +681,10 @@ mod tests {
         assert_eq!(conf["bundle"]["resources"]["installer/consus"], "bin/consus");
         let sh = include_str!("../../installer/consus");
         assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'));
-        assert!(sh.ends_with("exec \"$basedir/consus.cmd\" \"$@\"\n"));
+        // It runs the launcher itself, never consus.cmd: cmd would read the
+        // person's arguments a second time.
+        assert!(sh.contains("\"$basedir/../consus-launcher.exe\" --consus-command \"$script\" \"$@\""));
+        assert!(!sh.contains("consus.cmd\" \"$@\""));
         let wix = &conf["bundle"]["windows"]["wix"];
         assert_eq!(wix["fragmentPaths"], json!(["installer/consus-path.wxs"]));
         assert_eq!(wix["componentRefs"], json!(["ConsusCommandPath"]));
