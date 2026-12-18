@@ -475,7 +475,7 @@ fn shim(exe: &Path) -> Result<String, String> {
     Ok([
         "@echo off",
         SHIM_MARK,
-        "rem at each start. It runs the launcher to set up the tool, then the tool.",
+        "rem and rewritten at each start. It runs the launcher to set up the tool, then the tool.",
         "setlocal",
         "for /f \"tokens=2 delims=:.\" %%c in ('chcp') do set \"CONSUS_CP=%%c\"",
         "chcp 65001 >nul",
