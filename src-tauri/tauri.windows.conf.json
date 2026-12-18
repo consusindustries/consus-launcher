@@ -1,7 +1,8 @@
 {
   "bundle": {
     "resources": {
-      "installer/consus.cmd": "bin/consus.cmd"
+      "installer/consus.cmd": "bin/consus.cmd",
+      "installer/consus": "bin/consus"
     },
     "windows": {
       "wix": {

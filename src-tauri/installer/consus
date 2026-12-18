@@ -1,0 +1,5 @@
+#!/bin/sh
+# consus for Git Bash and other shells that run only commands without an
+# extension. Installed with Consus Launcher beside consus.cmd, which it runs.
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
+exec "$basedir/consus.cmd" "$@"

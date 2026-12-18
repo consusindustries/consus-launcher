@@ -669,6 +669,11 @@ mod tests {
     fn the_installer_ships_consus_cmd_and_puts_its_folder_on_path() {
         let conf: Value = serde_json::from_str(include_str!("../../tauri.windows.conf.json")).unwrap();
         assert_eq!(conf["bundle"]["resources"]["installer/consus.cmd"], "bin/consus.cmd");
+        // Git Bash runs only commands without an extension: consus runs consus.cmd.
+        assert_eq!(conf["bundle"]["resources"]["installer/consus"], "bin/consus");
+        let sh = include_str!("../../installer/consus");
+        assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'));
+        assert!(sh.ends_with("exec \"$basedir/consus.cmd\" \"$@\"\n"));
         let wix = &conf["bundle"]["windows"]["wix"];
         assert_eq!(wix["fragmentPaths"], json!(["installer/consus-path.wxs"]));
         assert_eq!(wix["componentRefs"], json!(["ConsusCommandPath"]));
