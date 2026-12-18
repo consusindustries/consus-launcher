@@ -398,13 +398,20 @@ fn batch_arg(a: &OsString, call: bool) -> Result<String, String> {
     Ok(format!("\"{}{}\"", s.replace('%', "%%"), "\\".repeat(trailing)))
 }
 
-/// A line of text for `echo(`, with what cmd would read escaped.
+/// A line of text for `echo(`, with what cmd would read escaped. Between
+/// double quotes cmd takes `^ & | < >` as they are and would print a caret,
+/// so only those outside quotes get one.
 #[cfg_attr(unix, allow(dead_code))]
 fn echo_text(line: &str) -> String {
     let mut out = String::new();
+    let mut quoted = false;
     for c in line.chars().filter(|c| !c.is_control()) {
         match c {
-            '^' | '&' | '|' | '<' | '>' => {
+            '"' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            '^' | '&' | '|' | '<' | '>' if !quoted => {
                 out.push('^');
                 out.push(c);
             }
@@ -659,6 +666,7 @@ mod tests {
     #[test]
     fn what_the_windows_script_prints_is_escaped() {
         assert_eq!(echo_text("a & b | c > d < e ^ 5%"), "a ^& b ^| c ^> d ^< e ^^ 5%%");
+        assert_eq!(echo_text("consus: \"a & b\" is not a tool"), "consus: \"a & b\" is not a tool", "quoted: as it is");
         assert_eq!(say("Usage: x\nmore", 0), format!("{START}echo(Usage: x\r\necho(more\r\nset \"CONSUS_EXIT=0\"\r\n{END}"));
         assert_eq!(say("consus: no", 2), format!("{START}1>&2 echo(consus: no\r\nset \"CONSUS_EXIT=2\"\r\n{END}"));
         assert!(START.is_ascii() && END.is_ascii());
