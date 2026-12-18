@@ -1,0 +1,2 @@
+# consus.cmd is a batch file: CRLF, as written, on every checkout.
+consus.cmd -text

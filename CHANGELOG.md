@@ -5,7 +5,7 @@ What changed in each release. Each release's GitHub page shows its section.
 ## Unreleased
 
 - Windows, dual mode (`Mode` `dual`, or chosen in the Consus portal): the Claude and ChatGPT tiles open a Consus copy of the installed app beside the person's own, with its own folders under `%USERPROFILE%\.consus-launcher\homes`. The launcher never closes, counts or writes to the person's own app while it runs. With IT's own settings for an app on the computer, its tile says so and opens nothing. What the two still share is in SECURITY.md. Without `Mode`, nothing changes.
-- Windows: `consus claude` and `consus codex` start Claude Code or Codex in your own terminal and folder, set up as the tiles set them up, through `consus.cmd` in `%USERPROFILE%\.local\bin`. Another program named `consus` there is never replaced, and PATH is not changed.
+- Windows: `consus claude` and `consus codex` start Claude Code or Codex in your own terminal and folder, set up as the tiles set them up, through `consus.cmd`, which the installer puts in a `bin` folder beside the launcher and adds to the computer's PATH. Uninstalling takes both away again. Open a new terminal after installing.
 
 ## v1.10.0 (2026-12-17)
 

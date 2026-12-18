@@ -1471,14 +1471,6 @@ pub fn set_up_command(app: &AppHandle) {
         }
         let _ = person_env();
     }
-    // consus.cmd (command.rs, Windows); no Open tab note yet: on Windows
-    // the tiles' "new window" button that note also shows is not built.
-    #[cfg(windows)]
-    if let Some(home) = app.home() {
-        if let Err(e) = command::install(&home) {
-            eprintln!("consus command: {e}");
-        }
-    }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
 }

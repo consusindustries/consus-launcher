@@ -38,6 +38,7 @@ pub const NAME: &str = "consus";
 /// Where the person's link goes (~/.local/bin; on Windows the same folder
 /// under %USERPROFILE%): Claude Code's own installer puts `claude` there,
 /// so it is often on PATH already, and it needs no password.
+#[cfg(unix)]
 fn bin_dir(home: &Path) -> PathBuf {
     home.join(".local").join("bin")
 }
@@ -340,8 +341,9 @@ pub fn status(home: &Path) -> Status {
 
 // Windows. The launcher is a windowed program there: started from a
 // terminal it has no console, and cmd does not wait for it. So `consus` is
-// a small batch file, consus.cmd in %USERPROFILE%\.local\bin (where Claude
-// Code's installer puts claude.exe), which runs the launcher with
+// a small batch file, installer/consus.cmd, which the .msi puts in a bin
+// folder beside the launcher and adds to the computer's PATH (and takes off
+// again at uninstall; installer/consus-path.wxs). It runs the launcher with
 // WIN_FLAG. The launcher does the same setup as on macOS and writes a
 // batch script that starts the tool; consus.cmd then runs that script in
 // the person's own terminal, so the tool has their console, Ctrl+C and
@@ -354,9 +356,6 @@ pub fn status(home: &Path) -> Status {
 #[cfg_attr(unix, allow(dead_code))]
 pub const WIN_FLAG: &str = "--consus-command";
 
-/// In every consus.cmd the launcher wrote: another one is never replaced.
-#[cfg_attr(unix, allow(dead_code))]
-const SHIM_MARK: &str = "rem consus: written by Consus Launcher";
 
 /// What starts the tool on Windows (win::session): the variables to remove
 /// and to set, then the program and its arguments, the launcher's first.
@@ -465,16 +464,21 @@ fn batch(session: &Session) -> Result<String, String> {
     batch_with(session, &notices)
 }
 
-/// consus.cmd, for the launcher at `exe`. It switches the console to UTF-8
-/// while it runs, so paths and arguments in any language pass, and puts
-/// the person's code page back after. Its variables end with it.
-#[cfg_attr(unix, allow(dead_code))]
-fn shim(exe: &Path) -> Result<String, String> {
-    let exe = batch_value(exe.to_str().ok_or("The launcher's path is not valid text.")?)?;
-    Ok([
+/// The launcher, as consus.cmd names it: in the install folder, one above
+/// consus.cmd's own bin folder (%~dp0 ends in a backslash).
+#[cfg(test)]
+const INSTALLED_EXE: &str = "%~dp0..\\consus-launcher.exe";
+
+/// consus.cmd, as installer/consus.cmd holds it (a test keeps the two the
+/// same). It switches the console to UTF-8 while it runs, so paths and
+/// arguments in any language pass, and puts the person's code page back
+/// after. Its variables end with it.
+#[cfg(test)]
+fn shim(exe: &str) -> String {
+    [
         "@echo off",
-        SHIM_MARK,
-        "rem and rewritten at each start. It runs the launcher to set up the tool, then the tool.",
+        "rem consus: installed with Consus Launcher, which reads it nowhere else.",
+        "rem It runs the launcher to set up the tool, then the tool.",
         "setlocal",
         "for /f \"tokens=2 delims=:.\" %%c in ('chcp') do set \"CONSUS_CP=%%c\"",
         "chcp 65001 >nul",
@@ -488,36 +492,7 @@ fn shim(exe: &Path) -> Result<String, String> {
         "exit /b %CONSUS_EXIT%",
         "",
     ]
-    .join("\r\n"))
-}
-
-/// consus.cmd in %USERPROFILE%\.local\bin, rewritten at each launcher start
-/// so a moved or updated launcher is found. Never over another program's
-/// `consus` in that folder. The folder is not added to PATH: the launcher
-/// edits no one's settings for it, as on macOS.
-#[cfg(windows)]
-pub fn install(home: &Path) -> Result<(), String> {
-    install_in(&bin_dir(home), &config::this_binary()?)
-}
-
-#[cfg_attr(unix, allow(dead_code))]
-fn install_in(dir: &Path, exe: &Path) -> Result<(), String> {
-    if ["consus.exe", "consus.bat", "consus.com", "consus.ps1"].iter().any(|n| dir.join(n).exists()) {
-        return Ok(());
-    }
-    let path = dir.join("consus.cmd");
-    let body = shim(exe)?;
-    match fs::read(&path) {
-        Ok(b) if b == body.as_bytes() => return Ok(()),
-        Ok(b) if !String::from_utf8_lossy(&b).contains(SHIM_MARK) => return Ok(()),
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    }
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let tmp = dir.join("consus.cmd.new");
-    fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    .join("\r\n")
 }
 
 /// Run by consus.cmd: writes the script to the path it was given and
@@ -595,6 +570,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn temp_home(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("consus-launcher-command-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -681,34 +657,29 @@ mod tests {
     }
 
     #[test]
-    fn consus_cmd_runs_the_launcher_then_its_script() {
-        let s = shim(Path::new("C:\\Program Files\\Consus Launcher\\consus-launcher.exe")).unwrap();
-        assert!(s.contains(SHIM_MARK));
-        assert!(s.contains("\"C:\\Program Files\\Consus Launcher\\consus-launcher.exe\" --consus-command \"%CONSUS_SCRIPT%\" %*\r\n"));
+    fn consus_cmd_runs_the_installed_launcher_then_its_script() {
+        let s = shim(INSTALLED_EXE);
+        assert!(s.contains("\"%~dp0..\\consus-launcher.exe\" --consus-command \"%CONSUS_SCRIPT%\" %*\r\n"));
         assert!(s.contains("call \"%CONSUS_SCRIPT%\""));
         assert!(s.ends_with("exit /b %CONSUS_EXIT%\r\n"));
-        assert!(shim(Path::new("C:\\a\"b\\x.exe")).is_err());
+        assert_eq!(include_str!("../../installer/consus.cmd"), s, "installer/consus.cmd is what shim() writes");
     }
 
     #[test]
-    fn consus_cmd_follows_the_launcher_and_never_replaces_another_consus() {
-        let dir = temp_home("shim").join("bin");
-        install_in(&dir, Path::new("C:\\old\\consus-launcher.exe")).unwrap();
-        assert!(fs::read_to_string(dir.join("consus.cmd")).unwrap().contains("C:\\old\\"));
-        install_in(&dir, Path::new("C:\\new\\consus-launcher.exe")).unwrap();
-        assert!(fs::read_to_string(dir.join("consus.cmd")).unwrap().contains("C:\\new\\"), "ours is rewritten");
-
-        fs::write(dir.join("consus.cmd"), "@echo mine\r\n").unwrap();
-        install_in(&dir, Path::new("C:\\new\\consus-launcher.exe")).unwrap();
-        assert_eq!(fs::read_to_string(dir.join("consus.cmd")).unwrap(), "@echo mine\r\n");
-
-        let other = temp_home("shim-exe").join("bin");
-        fs::create_dir_all(&other).unwrap();
-        fs::write(other.join("consus.exe"), "").unwrap();
-        install_in(&other, Path::new("C:\\new\\consus-launcher.exe")).unwrap();
-        assert!(!other.join("consus.cmd").exists());
-        let _ = fs::remove_dir_all(dir.parent().unwrap());
-        let _ = fs::remove_dir_all(other.parent().unwrap());
+    fn the_installer_ships_consus_cmd_and_puts_its_folder_on_path() {
+        let conf: Value = serde_json::from_str(include_str!("../../tauri.windows.conf.json")).unwrap();
+        assert_eq!(conf["bundle"]["resources"]["installer/consus.cmd"], "bin/consus.cmd");
+        let wix = &conf["bundle"]["windows"]["wix"];
+        assert_eq!(wix["fragmentPaths"], json!(["installer/consus-path.wxs"]));
+        assert_eq!(wix["componentRefs"], json!(["ConsusCommandPath"]));
+        let wxs = include_str!("../../installer/consus-path.wxs");
+        assert!(wxs.contains("<Component Id=\"ConsusCommandPath\""));
+        assert!(wxs.contains("Name=\"PATH\" Value=\"[INSTALLDIR]bin\""));
+        // The program consus.cmd starts is the one the .msi installs.
+        let cargo = include_str!("../../Cargo.toml");
+        assert!(cargo.contains("name = \"consus-launcher\""));
+        let tauri: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert!(tauri.get("mainBinaryName").is_none(), "a mainBinaryName would rename the .exe consus.cmd starts");
     }
 
     #[cfg(unix)]
