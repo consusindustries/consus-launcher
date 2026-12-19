@@ -148,6 +148,23 @@ fn helper_files(home: &Path) -> [PathBuf; 2] {
     [home.join(".consus/key"), home.join(".consus/meta.json")]
 }
 
+/// The key in the helper script's file right now, whatever its record says
+/// (it may have expired, or have no record).
+fn helper_copy(home: &Path) -> Option<String> {
+    fs::read_to_string(home.join(".consus/key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+/// Deletes the helper script's files if they still hold `key`. The helper
+/// may have signed in again since the launcher adopted its key; that newer
+/// key is not this one's to delete.
+fn forget_helper_copy(home: &Path, key: &str) {
+    if helper_copy(home).as_deref() == Some(key) {
+        for f in helper_files(home) {
+            let _ = fs::remove_file(f);
+        }
+    }
+}
+
 fn write_meta(app: &AppHandle, m: &Meta) -> Result<(), String> {
     let path = meta_path(app)?;
     if let Some(dir) = path.parent() {
@@ -259,7 +276,15 @@ async fn store_key(app: &AppHandle, key: &str, meta: &Meta) -> Result<(), String
     }
     if let Some(old) = previous {
         if prev_meta.source == "signin" || prev_meta.source == "helper" {
-            let _ = self_revoke(&old).await;
+            let dead = matches!(self_revoke(&old).await, Ok(true));
+            // An adopted key is in the helper script's file too: left there
+            // it would hand every tool that uses the helper a dead key. One
+            // that could not be revoked still works, so it stays.
+            if dead && prev_meta.source == "helper" {
+                if let Ok(home) = app.path().home_dir() {
+                    forget_helper_copy(&home, &old);
+                }
+            }
         }
     }
     // After the old key's revoke, which goes where its document says.
@@ -353,7 +378,8 @@ pub async fn store_pasted_key(app: AppHandle, key: String, owner: Option<String>
 
 /// Forgets a key the gateway no longer accepts: the keychain entry, the
 /// record, the org's document it read, and, when it came from the helper
-/// script, the helper's files, so it is not adopted again at the next start.
+/// script, the helper's copy, so it is not adopted again at the next start.
+/// A newer key the helper has got since stays, for the caller to adopt.
 #[tauri::command]
 pub fn discard_dead_key(app: AppHandle) -> Result<(), String> {
     let from_helper = meta_path(&app).ok().and_then(|p| read_meta_at(&p)).is_some_and(|m| m.source == "helper");
@@ -361,10 +387,8 @@ pub fn discard_dead_key(app: AppHandle) -> Result<(), String> {
     crate::settings::forget();
     crate::settings::forget_models();
     if from_helper {
-        if let Ok(home) = app.path().home_dir() {
-            for f in helper_files(&home) {
-                let _ = fs::remove_file(f);
-            }
+        if let (Ok(home), Some(key)) = (app.path().home_dir(), crate::keychain::get_key()) {
+            forget_helper_copy(&home, &key);
         }
     }
     crate::keychain::delete_key()
@@ -409,8 +433,35 @@ pub struct Revoked {
     pub message: String,
 }
 
+/// What sign out says about one key.
+fn signed_out(answer: Result<bool, String>, label: &str) -> Revoked {
+    let which = if label.is_empty() { String::new() } else { format!(" ({label})") };
+    match answer {
+        Ok(true) => Revoked { revoked: true, message: "Signed out. This computer's key is revoked.".into() },
+        Ok(false) => Revoked {
+            revoked: false,
+            message: format!("Signed out on this computer. This key{which} can only be revoked in the Consus portal; do that if you are done with it."),
+        },
+        Err(e) => Revoked {
+            revoked: false,
+            message: format!("Signed out on this computer, but the key{which} could not be revoked: {e}. Revoke it in the Consus portal."),
+        },
+    }
+}
+
+/// Both keys' outcome: revoked only when both are.
+fn both(own: Revoked, helpers: Revoked) -> Revoked {
+    match (own.revoked, helpers.revoked) {
+        (true, _) => helpers,
+        (false, true) => own,
+        (false, false) => Revoked { revoked: false, message: format!("{} The Consus credential helper's newer key is still live too.", own.message) },
+    }
+}
+
 /// Sign out: revokes the keychain's key through the gateway, then forgets
-/// it, its record and, for an adopted key, the helper script's copy. The
+/// it, its record and, for an adopted key, the helper script's copy. If the
+/// helper has signed in again since, its newer key goes too: left there, the
+/// launcher would adopt it at the next start and undo the sign out. The
 /// tool settings are the caller's to remove next. Never fails: the message
 /// says what happened and, when the key is still live, how to finish.
 #[tauri::command]
@@ -421,18 +472,16 @@ pub async fn revoke_key(app: AppHandle) -> Revoked {
         crate::settings::forget();
         return Revoked { revoked: true, message: "Signed out.".into() };
     };
-    let which = if meta.label.is_empty() { String::new() } else { format!(" ({})", meta.label) };
-    let outcome = match self_revoke(&key).await {
-        Ok(true) => Revoked { revoked: true, message: "Signed out. This computer's key is revoked.".into() },
-        Ok(false) => Revoked {
-            revoked: false,
-            message: format!("Signed out on this computer. This key{which} can only be revoked in the Consus portal; do that if you are done with it."),
-        },
-        Err(e) => Revoked {
-            revoked: false,
-            message: format!("Signed out on this computer, but the key{which} could not be revoked: {e}. Revoke it in the Consus portal."),
-        },
-    };
+    let mut outcome = signed_out(self_revoke(&key).await, &meta.label);
+    if meta.source == "helper" {
+        if let Ok(home) = app.path().home_dir() {
+            if let Some(newer) = helper_copy(&home).filter(|k| *k != key) {
+                let label = helper_key(&home, &today()).map(|(_, m)| m.label).unwrap_or_default();
+                outcome = both(outcome, signed_out(self_revoke(&newer).await, &label));
+                forget_helper_copy(&home, &newer);
+            }
+        }
+    }
     let _ = discard_dead_key(app);
     outcome
 }
@@ -504,5 +553,50 @@ mod tests {
         assert_eq!((k.as_str(), m.owner.as_str(), m.source.as_str()), ("sk-helper", "e@x.gov", "helper"));
         assert!(helper_key(&home, "2026-11-21").is_none(), "expired the day after");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn only_the_helper_copy_of_the_same_key_is_deleted() {
+        let home = std::env::temp_dir().join(format!("consus-launcher-helper-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let [key, meta] = helper_files(&home);
+        forget_helper_copy(&home, "sk-old");
+        assert_eq!(helper_copy(&home), None, "nothing there");
+        fs::create_dir_all(home.join(".consus")).unwrap();
+        fs::write(home.join(".consus/helper.sh"), "#").unwrap();
+
+        // The helper signed in again: its new key is not the launcher's.
+        fs::write(&key, "sk-new").unwrap();
+        fs::write(&meta, r#"{"expires":"2026-11-20"}"#).unwrap();
+        forget_helper_copy(&home, "sk-old");
+        assert_eq!(helper_copy(&home).as_deref(), Some("sk-new"));
+        assert!(meta.exists());
+
+        // The same key, expired or without a record, as it may be by now.
+        fs::write(&key, "sk-old\r\n").unwrap();
+        forget_helper_copy(&home, "sk-old");
+        assert!(!key.exists() && !meta.exists());
+        fs::write(&key, "sk-old").unwrap();
+        forget_helper_copy(&home, "sk-old");
+        assert!(!key.exists(), "with no meta.json");
+        assert!(home.join(".consus/helper.sh").exists(), "the helper itself stays");
+
+        fs::write(&key, "\n").unwrap();
+        assert_eq!(helper_copy(&home), None, "an empty file is no key");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn sign_out_says_revoked_only_when_every_key_is() {
+        let dead = || signed_out(Ok(true), "a");
+        let live = |l: &str| signed_out(Err("offline".into()), l);
+        assert!(both(dead(), dead()).revoked);
+        let r = both(dead(), live("new"));
+        assert!(!r.revoked && r.message.contains("(new)"), "{}", r.message);
+        let r = both(live("old"), dead());
+        assert!(!r.revoked && r.message.contains("(old)") && !r.message.contains("newer"), "{}", r.message);
+        let r = both(live("old"), live("new"));
+        assert!(!r.revoked && r.message.contains("newer key is still live"), "{}", r.message);
+        assert!(!signed_out(Ok(false), "").revoked, "a pasted key is the portal's to revoke");
     }
 }

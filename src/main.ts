@@ -793,9 +793,16 @@ function wireTabs(): void {
 async function restoreSession(): Promise<void> {
   // A key the credential helper script already obtained on this machine
   // is adopted, so nobody signs in twice.
-  let storedKey = await invoke<string | null>("keychain_get_key");
-  if (!storedKey) storedKey = await invoke<string | null>("adopt_helper_key").catch(() => null);
-  if (!storedKey || userConnected) return;
+  const storedKey = await invoke<string | null>("keychain_get_key");
+  if (storedKey) return restoreKey(storedKey, true);
+  const adopted = await invoke<string | null>("adopt_helper_key").catch(() => null);
+  if (adopted) await restoreKey(adopted, false);
+}
+
+// `mayBeReplaced`: the helper script may have signed in again since this key
+// was stored, so if the gateway refuses it, the helper's newer one is tried.
+async function restoreKey(storedKey: string, mayBeReplaced: boolean, takenOver = false): Promise<void> {
+  if (userConnected) return;
   signinMeta = await invoke<SigninMeta | null>("signin_info").catch(() => null);
   let result: ConnectResult;
   try {
@@ -805,9 +812,20 @@ async function restoreSession(): Promise<void> {
     // stored key is no longer the one we validated, so leave it alone.
     if (userConnected) return;
     if ((err as ConnectError).kind === "Revoked") {
+      if (takenOver) {
+        // A key the helper got seconds ago can be refused until the gateway
+        // knows it. It stays stored: the next start tries it again, and
+        // forgets it then if it is refused.
+        $("signinErr").textContent = REVOKED_MESSAGE;
+        return;
+      }
       // Forgotten for good, the helper script's copy included, so it is
       // not adopted again at the next start.
       await invoke("discard_dead_key").catch(() => undefined);
+      if (mayBeReplaced && !userConnected) {
+        const newer = await invoke<string | null>("adopt_helper_key").catch(() => null);
+        if (newer) return restoreKey(newer, false, true);
+      }
       await loadSettings().catch(() => undefined);
       signinMeta = null;
       $("signinErr").textContent = REVOKED_MESSAGE;
