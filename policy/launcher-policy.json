@@ -282,18 +282,19 @@
     },
     "pi": {
       "name": "Pi",
-      "file": "Environment of the Pi process the launcher starts; Pi has no managed settings and no lock.",
+      "file": "Environment of the Pi process the launcher starts, and the same values in an extension in the launcher's Pi folder (extensions/consus-launcher.js), for a Pi started on that folder another way; Pi has no managed settings and no lock. PI_RADIUS_GATEWAY is where Pi's /bug uploads reports; port 9 is one Node's fetch refuses to call, so the upload fails and Pi offers a zip file instead.",
       "env": {
         "PI_TELEMETRY": "0",
+        "PI_RADIUS_GATEWAY": "http://127.0.0.1:9",
         "PI_SKIP_VERSION_CHECK": "1"
       },
       "lock": null,
       "readme": {
-        "telemetry": "Off: install telemetry, update check",
+        "telemetry": "Off: install telemetry, update check, `/bug` uploads",
         "web_search": "No such tool",
         "web_fetch": "No such tool",
         "shell": "Not restricted: Pi has no sandbox",
-        "leaves_machine": "`fd` and `ripgrep` from GitHub on first run",
+        "leaves_machine": "`fd` and `ripgrep` from GitHub on first run; the session, if the person runs `/share` (a GitHub gist, through their own GitHub sign-in)",
         "lock": "Pi offers no lock; a container or the network edge"
       }
     },
