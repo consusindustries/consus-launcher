@@ -709,8 +709,8 @@ pub fn save_models(key: &str, models: &Value) {
     }
 }
 
-/// The last list read with `key`, if any.
-#[cfg(target_os = "macos")]
+/// The last list read with `key`, if any (the `consus` command).
+#[cfg(any(target_os = "macos", windows))]
 pub fn saved_models(key: &str) -> Option<Value> {
     let text = fs::read_to_string(MODELS_PATH.get()?).ok()?;
     serde_json::from_str::<SavedModels>(&text).ok().filter(|s| s.key_hash == key_hash(key) && s.models.is_array()).map(|s| s.models)

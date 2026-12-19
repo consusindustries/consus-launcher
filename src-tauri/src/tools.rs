@@ -16,10 +16,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::Target;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod command;
 mod connectors;
 mod dual;
+mod dual_win;
 mod terminal;
 pub(crate) mod vscode;
 #[cfg(windows)]
@@ -662,7 +663,12 @@ pub async fn detect_tools(app: AppHandle, models: Option<Value>) -> HashMap<Stri
                 ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: too_old }
             } else if !cfg!(target_os = "macos") {
                 let (installed, icon) = other_status(t);
-                ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: None }
+                // Windows dual mode: greyed with the reason, as on macOS.
+                if let Some(why) = installed.then(|| win_copy_lock(settings.as_ref(), t)).flatten() {
+                    ToolStatus { allowed, managed: true, installed, icon, no_models: Some(why) }
+                } else {
+                    ToolStatus { allowed, managed: installed && org_policy(t), installed, icon, no_models: None }
+                }
             } else if let Some(s) = app_spec(t) {
                 let dir = app_path(&app, &s);
                 let icon = dir.as_deref().and_then(|d| app_icon(&app, t, d));
@@ -1001,6 +1007,52 @@ fn launch_app(app: AppHandle, t: Tool, s: AppSpec, rect: Rect, models: &Value, t
 /// on Windows the mode changes nothing.
 fn dual(s: &settings::Settings) -> bool {
     cfg!(target_os = "macos") && s.mode == settings::Mode::Dual
+}
+
+/// Dual mode on Windows (tools/dual_win.rs).
+#[cfg(windows)]
+fn win_dual(s: &settings::Settings) -> bool {
+    s.mode == settings::Mode::Dual
+}
+
+/// Windows dual mode: why the tile is greyed, when IT's settings for the
+/// app reach every copy of it; None otherwise.
+fn win_copy_lock(s: Option<&settings::Settings>, t: Tool) -> Option<String> {
+    #[cfg(windows)]
+    if s.is_some_and(win_dual) && app_spec(t).is_some() && win::copy_locked(t) {
+        return Some(win::copy_locked_here(t));
+    }
+    let _ = (s, t);
+    None
+}
+
+/// Windows dual mode, leave_shared's part: what an earlier launcher in
+/// locked mode wrote to the person's own Claude or ChatGPT goes, only while
+/// that app is closed (it writes its settings back as it quits); otherwise
+/// the next start or launch tries again.
+#[cfg(windows)]
+fn leave_own_app(app: &AppHandle, t: Tool, home: &Path, catalog: &Path) {
+    if holds_launcher_config(home, t) && !win::own_app_running(t) {
+        codex_logout(app, home, t);
+        let _ = remove_config(home, catalog, t);
+    }
+}
+
+/// settle_copies on Windows: at each start and each new read of the
+/// settings, the person's own apps are left as dual mode wants them, and a
+/// copy no longer wanted (locked mode, or its tool turned off) is retired
+/// once it is closed.
+#[cfg(windows)]
+fn settle_win_copies(app: &AppHandle, s: &settings::Settings, home: &Path, catalog: &Path) {
+    for t in [Tool::Desktop, Tool::ChatGpt] {
+        if win_dual(s) {
+            leave_own_app(app, t, home, catalog);
+            if s.allows(key(t)) {
+                continue;
+            }
+        }
+        win::retire_copy(t);
+    }
 }
 
 /// One Consus copy made at a time, so two quick clicks never clone twice.
@@ -1384,6 +1436,15 @@ pub async fn launch_tool(app: AppHandle, tool: String, rect: Rect, models: Value
         connector_notice(&app, t);
         return launched;
     }
+    #[cfg(windows)]
+    if win_dual(&settings) && app_spec(t).is_some() {
+        if let Ok((home, catalog)) = removal_paths(&app) {
+            leave_own_app(&app, t, &home, &catalog);
+        }
+        let launched = win::launch_copy(app.clone(), t, &models, &settings.target);
+        connector_notice(&app, t);
+        return launched;
+    }
     if !cfg!(target_os = "macos") {
         let _ = rect;
         let launched = other_launch(app.clone(), t, &models, &settings.target);
@@ -1626,11 +1687,22 @@ pub async fn connector_notices(set_up: Vec<String>) -> Vec<Value> {
 pub async fn remove_tool_configs(app: AppHandle) -> Result<(), String> {
     let (home, catalog) = removal_paths(&app)?;
     let dual_mode = settings::current().is_ok_and(|s| dual(&s));
+    #[cfg(windows)]
+    let win_dual_mode = settings::current().is_ok_and(|s| win_dual(&s));
     TOOLS
         .into_iter()
         .map(|t| {
             // The Consus copies, by their pids only, whatever the mode.
             let copy = sign_out_copy(&app, t);
+            #[cfg(windows)]
+            let copy = copy.and(if app_spec(t).is_some() { win::sign_out_copy(t) } else { Ok(()) });
+            // Windows dual mode: the person's own app keeps running; the
+            // launcher's settings leave it only while it is closed.
+            #[cfg(windows)]
+            if win_dual_mode && app_spec(t).is_some() {
+                leave_own_app(&app, t, &home, &catalog);
+                return copy;
+            }
             // In dual mode the person's own Claude and ChatGPT are not the
             // launcher's to close; only an earlier launcher's settings leave.
             if dual_mode && app_spec(t).is_some() {
@@ -1709,6 +1781,8 @@ pub fn remove_turned_off(app: &AppHandle) {
         }
     }
     settle_copies(app, &s, &home);
+    #[cfg(windows)]
+    settle_win_copies(app, &s, &home, &catalog);
 }
 
 /// Whether Claude Desktop or ChatGPT is open. The command-line tools read

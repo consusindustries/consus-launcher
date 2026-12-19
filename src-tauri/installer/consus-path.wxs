@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Puts the bin folder that holds consus.cmd (installer/consus.cmd, the
+     consus command) on the computer's PATH, after what is there. Windows
+     Installer takes it off again at uninstall. Added to the .msi by
+     tauri.windows.conf.json (fragmentPaths, componentRefs). -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="ConsusCommandPath" Guid="87C5F558-06C4-4FCF-8F59-771AF267E689">
+        <Environment Id="ConsusCommandPathEntry" Name="PATH" Value="[INSTALLDIR]bin" Action="set" Part="last" System="yes" Permanent="no" />
+        <RegistryValue Root="HKLM" Key="Software\Consus Industries\Consus Launcher" Name="ConsusCommandOnPath" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
