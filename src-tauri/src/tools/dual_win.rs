@@ -28,10 +28,10 @@
 // --user-data-dir inside the copy's home, or a process the copy started.
 // Nothing here finds, quits or counts a process any other way.
 //
-// Not yet run on Windows: see the checks in the launcher's hq notes.
+// Run on Windows 11 (ARM64) on 2026-12-21: both copies open beside the
+// person's own apps, and sign out closes only the copies.
 
-// Built everywhere so its tests run on macOS; used only by Windows builds
-// with the feature.
+// Built everywhere so its tests run on macOS; used only by Windows builds.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
