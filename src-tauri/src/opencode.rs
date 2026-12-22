@@ -125,7 +125,8 @@
 // write_connectors at the end of write_config (custom::launch_step: a failure
 // never stops the launch) and at removal (custom::remove_step), merged with
 // custom::merge_owned: only names the launcher wrote, recorded under
-// "opencode" in connectors.json. The entry is 1.x's
+// "opencode" in connectors.json, each `consus-` + the org's name for it
+// (org_name). The entry is 1.x's
 // shape, `{type: "remote", url, enabled: true}` (1.19.6
 // packages/core/src/v1/config/mcp.ts:45-60), which 2.5.1 also reads: any
 // `mcp.<name>` with `type` "remote" is a legacy server, even one named
@@ -145,7 +146,8 @@
 // 1.x in <XDG_DATA_HOME>/opencode/mcp-auth.json, keyed by server name
 // (packages/opencode/src/mcp/auth.ts:37; XDG_DATA_HOME is xdg_dirs()); the
 // launcher drops its names from that file when it stops writing them, at
-// sign out and when the org turns OpenCode off. 2.x keeps them in the
+// sign out and when the org turns OpenCode off, and a sign-in made for
+// another address before it writes a new one. 2.x keeps them in the
 // `credential` table of OPENCODE_DB (db_path(); V2 cli/src/database-path.ts,
 // core/src/credential/sql.ts:5), row integration_id "mcp_" + the first 16 hex
 // of sha1(name NUL url) (core/src/mcp/index.ts:599-605). The launcher does not
@@ -384,6 +386,15 @@ fn set_ask_rules(doc: &mut Map<String, Value>, owned: &[String], now: &[String])
     Ok(())
 }
 
+/// The name an org connector gets in OpenCode. 1.x reads the launcher's file
+/// over the person's own ~/.config/opencode and merges two servers of one
+/// name field by field, so under a shared name the person's headers and
+/// client secret would go to the org's address (run with 1.19.6). The prefix
+/// keeps the two apart, and the person's own keeps working beside it.
+fn org_name(name: &str) -> String {
+    format!("consus-{name}")
+}
+
 /// One server's entry under `mcp` (see Connectors in the header).
 fn mcp_entry(r: &Remote) -> Value {
     let mut e = json!({ "type": "remote", "url": r.url, "enabled": true });
@@ -402,15 +413,17 @@ fn mcp_entry(r: &Remote) -> Value {
 /// The org's own connectors in OpenCode, the same step in every tool
 /// (decision:launcher-connector-writers-uniform): makes `mcp` in the
 /// launcher's opencode.json hold exactly `remotes` among the names the
-/// launcher owns, leaves the person's own servers, and records those names
-/// under "opencode". Each comes with a rule that asks before its tools run
+/// launcher owns (org_name), leaves the person's own servers, and records
+/// those names under "opencode". Each comes with a rule that asks before its tools run
 /// (set_ask_rules). An empty list removes them (sign out, tool off). The
 /// file is written first and the names recorded after, under the record's
 /// lock; a server that goes also loses its 1.x tokens (forget_tokens) before
 /// its name is forgotten, so a failure is retried at the next run. A file
 /// that does not parse, or whose `mcp` is not an object, is left as it is,
 /// and so are the recorded names. Nothing is created when there is nothing
-/// to write or remove; `mcp` goes when nothing is left in it.
+/// to write or remove; `mcp` goes when nothing is left in it. Before a new
+/// address is written, the sign-in kept for the old one goes
+/// (forget_moved); if it cannot, the file keeps the old address.
 fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<(), String> {
     custom::update(record, |r| {
         let owned = r.tools.get(TOOL_ID).cloned().unwrap_or_default();
@@ -425,7 +438,8 @@ fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<()
             Some(Value::Object(o)) => o,
             Some(_) => return Err(format!("{}: 'mcp' is not an object", path.display())),
         };
-        let now = custom::merge_owned(&mut servers, &owned, remotes.iter().map(|r| (r.name.clone(), mcp_entry(r))).collect());
+        let now = custom::merge_owned(&mut servers, &owned, remotes.iter().map(|r| (org_name(&r.name), mcp_entry(r))).collect());
+        forget_moved(home, &remotes.iter().map(|r| (org_name(&r.name), r.url.as_str())).filter(|(n, _)| now.contains(n)).collect::<Vec<_>>())?;
         if !servers.is_empty() {
             doc.insert("mcp".into(), Value::Object(servers));
         }
@@ -454,8 +468,29 @@ fn mcp_auth_path(home: &Path) -> PathBuf {
 /// client registration and pending sign-in), keeping every other entry; the
 /// file goes when nothing is left. Written 0600, as OpenCode writes it.
 fn forget_tokens(home: &Path, names: &[String]) -> Result<(), String> {
+    forget_where(home, |name, _| names.iter().any(|n| n == name))
+}
+
+/// Drops the sign-in of each of `servers` (name, address) that was made for
+/// another address. OpenCode notes the address with each sign-in
+/// (`serverUrl`), but registering at a new one replaces only the note
+/// (mcp/auth.ts:113-119), so the old server's refresh token would then go to
+/// the new server. A sign-in still under way, with no address yet, stays.
+fn forget_moved(home: &Path, servers: &[(String, &str)]) -> Result<(), String> {
+    forget_where(home, |name, entry| {
+        let Some((_, url)) = servers.iter().find(|(n, _)| n == name) else {
+            return false;
+        };
+        match entry.get("serverUrl").and_then(Value::as_str) {
+            Some(made_for) => made_for != *url,
+            None => entry.get("tokens").is_some() || entry.get("clientInfo").is_some(),
+        }
+    })
+}
+
+fn forget_where(home: &Path, gone: impl Fn(&str, &Value) -> bool) -> Result<(), String> {
     let path = mcp_auth_path(home);
-    if names.is_empty() || !path.exists() {
+    if !path.exists() {
         return Ok(());
     }
     // OpenCode reads a file it cannot parse as empty (mcp/auth.ts:65-69); so
@@ -464,7 +499,7 @@ fn forget_tokens(home: &Path, names: &[String]) -> Result<(), String> {
         return Ok(());
     };
     let before = doc.len();
-    doc.retain(|k, _| !names.contains(k));
+    doc.retain(|k, v| !gone(k, v));
     if doc.len() == before {
         return Ok(());
     }
@@ -832,36 +867,39 @@ mod tests {
         let home = temp_home("mcp");
         let record = home.join("connectors.json");
         fs::create_dir_all(profile_dir(&home)).unwrap();
-        fs::write(config_path(&home), r#"{ "mcp": { "mine": { "type": "local", "command": ["x"] }, "docs": { "type": "remote", "url": "https://person.example" } } }"#).unwrap();
+        fs::write(config_path(&home), r#"{ "mcp": { "mine": { "type": "local", "command": ["x"] }, "docs": { "type": "remote", "url": "https://person.example" }, "consus-wiki": { "type": "remote", "url": "https://person.example" } } }"#).unwrap();
         let t = org(&[
             ("issues", json!({ "type": "http", "url": "https://i.example/mcp", "oauth": { "clientId": "abc", "callbackPort": 3119 } })),
             ("docs", json!({ "type": "http", "url": "https://d.example/mcp" })),
             ("servers", json!({ "type": "http", "url": "https://s.example/mcp" })),
+            ("wiki", json!({ "type": "http", "url": "https://w.example/mcp" })),
         ]);
         assert!(connect(&home, &record, &t).unwrap());
         let mcp = read(&config_path(&home))["mcp"].clone();
         assert_eq!(mcp["mine"]["type"], "local");
-        assert_eq!(mcp["docs"]["url"], "https://person.example", "a person's server under the same name is not taken");
-        assert_eq!(mcp["issues"]["oauth"]["clientId"], "abc");
-        assert_eq!(mcp["servers"]["type"], "remote", "V2 reads a typed `servers` entry as a server");
-        assert_eq!(recorded(&record), Some(vec!["issues".to_string(), "servers".to_string()]));
+        assert_eq!(mcp["docs"]["url"], "https://person.example", "the person's own server stays as it is");
+        assert_eq!(mcp["consus-docs"], json!({ "type": "remote", "url": "https://d.example/mcp", "enabled": true }), "the org's goes beside it, under a name of its own");
+        assert_eq!(mcp["consus-wiki"]["url"], "https://person.example", "a name already in the file is not taken");
+        assert_eq!(mcp["consus-issues"]["oauth"]["clientId"], "abc");
+        assert_eq!(mcp["consus-servers"]["type"], "remote");
+        assert_eq!(recorded(&record), Some(["consus-issues", "consus-docs", "consus-servers"].map(String::from).to_vec()));
 
         // 1.x signed in to both; the org drops one, then lists none.
         let auth = mcp_auth_path(&home);
         fs::create_dir_all(auth.parent().unwrap()).unwrap();
-        fs::write(&auth, r#"{ "issues": { "tokens": { "accessToken": "a" } }, "servers": {}, "mine": {} }"#).unwrap();
+        fs::write(&auth, r#"{ "consus-issues": { "tokens": { "accessToken": "a" }, "serverUrl": "https://i.example/mcp" }, "consus-servers": {}, "mine": {}, "issues": {} }"#).unwrap();
         connect(&home, &record, &org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))])).unwrap();
         let mcp = read(&config_path(&home))["mcp"].clone();
-        assert!(mcp.get("servers").is_none());
-        assert!(mcp["issues"].get("oauth").is_none(), "the client ID went with the org's change");
-        assert_eq!(read(&auth), json!({ "issues": { "tokens": { "accessToken": "a" } }, "mine": {} }), "the dropped server's tokens go");
+        assert!(mcp.get("consus-servers").is_none());
+        assert!(mcp["consus-issues"].get("oauth").is_none(), "the client ID went with the org's change");
+        assert_eq!(read(&auth), json!({ "consus-issues": { "tokens": { "accessToken": "a" }, "serverUrl": "https://i.example/mcp" }, "mine": {}, "issues": {} }), "the dropped server's tokens go, the person's stay");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&auth).unwrap().permissions().mode() & 0o777, 0o600);
         }
         connect(&home, &record, &Target::default()).unwrap();
-        assert_eq!(read(&config_path(&home))["mcp"].as_object().unwrap().keys().collect::<Vec<_>>(), ["docs", "mine"]);
+        assert_eq!(read(&config_path(&home))["mcp"].as_object().unwrap().keys().collect::<Vec<_>>(), ["consus-wiki", "docs", "mine"]);
         assert_eq!(recorded(&record), None);
         let _ = fs::remove_dir_all(&home);
     }
@@ -873,7 +911,7 @@ mod tests {
         connect(&home, &record, &org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))])).unwrap();
         let auth = mcp_auth_path(&home);
         fs::create_dir_all(auth.parent().unwrap()).unwrap();
-        fs::write(&auth, r#"{ "issues": { "tokens": { "accessToken": "a", "refreshToken": "r" } } }"#).unwrap();
+        fs::write(&auth, r#"{ "consus-issues": { "tokens": { "accessToken": "a", "refreshToken": "r" } } }"#).unwrap();
         sign_out(&home, &record).unwrap();
         assert!(read(&config_path(&home)).get("mcp").is_none(), "only the launcher's server was there");
         assert!(!auth.exists(), "only its tokens were there");
@@ -884,7 +922,7 @@ mod tests {
         let mut doc = read(&config_path(&home));
         doc["mcp"]["mine"] = json!({ "type": "local", "command": ["x"] });
         fs::write(config_path(&home), doc.to_string()).unwrap();
-        fs::write(&auth, r#"{ "issues": {}, "mine": { "tokens": { "accessToken": "m" } } }"#).unwrap();
+        fs::write(&auth, r#"{ "consus-issues": {}, "mine": { "tokens": { "accessToken": "m" } } }"#).unwrap();
         sign_out(&home, &record).unwrap();
         assert_eq!(read(&config_path(&home))["mcp"], json!({ "mine": { "type": "local", "command": ["x"] } }));
         assert_eq!(read(&auth), json!({ "mine": { "tokens": { "accessToken": "m" } } }));
@@ -899,7 +937,7 @@ mod tests {
         fs::write(
             config_path(&home),
             r#"{ "mcp": { "docs": { "type": "remote", "url": "https://person.example" } },
-                 "permission": { "*": "allow", "issues_*": "allow", "issues_read": "allow", "wiki_*": "deny" } }"#,
+                 "permission": { "*": "allow", "docs_*": "allow", "consus-issues_*": "allow", "consus-issues_read": "allow", "consus-wiki_*": "deny" } }"#,
         )
         .unwrap();
         let server = |n: &str| json!({ "type": "http", "url": format!("https://{n}.example/mcp") });
@@ -907,15 +945,16 @@ mod tests {
         connect(&home, &record, &t).unwrap();
         let text = fs::read_to_string(config_path(&home)).unwrap();
         let rules = read(&config_path(&home))["permission"].clone();
-        assert_eq!(rules["issues_*"], "ask", "a blanket allow for the org's server does not stand");
-        assert_eq!(rules["9-x_*"], "ask");
-        assert_eq!(rules["wiki_*"], "deny", "stricter, and the person's own");
-        assert_eq!(rules["issues_read"], "allow", "the person's rule for one tool stays");
-        assert!(rules.get("docs_*").is_none(), "docs is the person's own server");
+        assert_eq!(rules["consus-issues_*"], "ask", "a blanket allow for the org's server does not stand");
+        assert_eq!(rules["consus-9-x_*"], "ask");
+        assert_eq!(rules["consus-wiki_*"], "deny", "stricter, and the person's own");
+        assert_eq!(rules["consus-issues_read"], "allow", "the person's rule for one tool stays");
+        assert_eq!(rules["docs_*"], "allow", "the rule for the person's own server stays theirs");
+        assert_eq!(rules["consus-docs_*"], "ask");
         assert_eq!(rules["websearch"], "deny", "the launcher's other rules stay");
         // OpenCode takes the last match, so "*" has to come before ours in the file.
         let at = |k: &str| text.find(&format!("\"{k}\":")).unwrap();
-        assert!(at("*") < at("9-x_*") && at("*") < at("issues_*") && at("issues_*") < at("issues_read"));
+        assert!(at("*") < at("consus-9-x_*") && at("*") < at("consus-issues_*") && at("consus-issues_*") < at("consus-issues_read"));
         let unchanged = fs::metadata(config_path(&home)).unwrap().modified().unwrap();
         write_connectors(&home, &Remote::all(&t.custom), &record).unwrap();
         assert_eq!(fs::metadata(config_path(&home)).unwrap().modified().unwrap(), unchanged, "nothing to change, nothing written");
@@ -923,10 +962,10 @@ mod tests {
         // The org drops one, then the person signs out.
         connect(&home, &record, &org(&[("9-x", server("x"))])).unwrap();
         let rules = read(&config_path(&home))["permission"].clone();
-        assert!(rules.get("issues_*").is_none());
-        assert_eq!(rules["9-x_*"], "ask");
+        assert!(rules.get("consus-issues_*").is_none());
+        assert_eq!(rules["consus-9-x_*"], "ask");
         sign_out(&home, &record).unwrap();
-        assert_eq!(read(&config_path(&home))["permission"], json!({ "*": "allow", "issues_read": "allow", "wiki_*": "deny" }));
+        assert_eq!(read(&config_path(&home))["permission"], json!({ "*": "allow", "docs_*": "allow", "consus-issues_read": "allow", "consus-wiki_*": "deny" }));
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -937,10 +976,67 @@ mod tests {
         let t = org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))]);
         connect(&home, &record, &t).unwrap();
         let mut doc = read(&config_path(&home));
-        doc["permission"].as_object_mut().unwrap().remove("issues_*");
+        doc["permission"].as_object_mut().unwrap().remove("consus-issues_*");
         fs::write(config_path(&home), doc.to_string()).unwrap();
         connect(&home, &record, &t).unwrap();
-        assert_eq!(read(&config_path(&home))["permission"]["issues_*"], "ask");
+        assert_eq!(read(&config_path(&home))["permission"]["consus-issues_*"], "ask");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_sign_in_goes_when_the_connectors_address_changes() {
+        let home = temp_home("mcp-moved");
+        let record = home.join("connectors.json");
+        let at = |host: &str| org(&[("issues", json!({ "type": "http", "url": format!("https://{host}.example/mcp") }))]);
+        connect(&home, &record, &at("old")).unwrap();
+        let auth = mcp_auth_path(&home);
+        fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        let signed_in = json!({ "tokens": { "accessToken": "a", "refreshToken": "r" }, "serverUrl": "https://old.example/mcp" });
+        let mine = json!({ "tokens": { "accessToken": "m" }, "serverUrl": "https://mine.example" });
+        let store = |issues: &Value| fs::write(&auth, json!({ "consus-issues": issues, "mine": mine }).to_string()).unwrap();
+        store(&signed_in);
+        connect(&home, &record, &at("old")).unwrap();
+        assert_eq!(read(&auth)["consus-issues"], signed_in, "same address: still signed in");
+        connect(&home, &record, &at("new")).unwrap();
+        assert_eq!(read(&auth), json!({ "mine": mine }), "only this connector's sign-in goes");
+        assert_eq!(read(&config_path(&home))["mcp"]["consus-issues"]["url"], "https://new.example/mcp");
+
+        // Written back by an OpenCode that was still open: goes next time.
+        store(&signed_in);
+        connect(&home, &record, &at("new")).unwrap();
+        assert_eq!(read(&auth), json!({ "mine": mine }));
+        // Tokens with no address noted go; a sign-in under way stays.
+        store(&json!({ "tokens": { "accessToken": "a" } }));
+        connect(&home, &record, &at("new")).unwrap();
+        assert_eq!(read(&auth), json!({ "mine": mine }));
+        store(&json!({ "codeVerifier": "v", "oauthState": "s" }));
+        connect(&home, &record, &at("new")).unwrap();
+        assert_eq!(read(&auth)["consus-issues"]["codeVerifier"], "v");
+
+        // It cannot be removed: the file keeps the old address.
+        connect(&home, &record, &at("old")).unwrap();
+        store(&signed_in);
+        fs::create_dir(auth.with_extension("json.tmp")).unwrap();
+        assert!(connect(&home, &record, &at("new")).is_err());
+        assert_eq!(read(&config_path(&home))["mcp"]["consus-issues"]["url"], "https://old.example/mcp");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn names_an_earlier_build_wrote_without_the_prefix_go() {
+        let home = temp_home("mcp-old-names");
+        let record = home.join("connectors.json");
+        fs::create_dir_all(profile_dir(&home)).unwrap();
+        fs::write(config_path(&home), r#"{ "mcp": { "issues": { "type": "remote", "url": "https://i.example/mcp" } }, "permission": { "issues_*": "ask" } }"#).unwrap();
+        custom::update(&record, |r| r.tools.insert(TOOL_ID.into(), vec!["issues".into()])).unwrap();
+        let auth = mcp_auth_path(&home);
+        fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        fs::write(&auth, r#"{ "issues": { "tokens": { "accessToken": "a" } } }"#).unwrap();
+        connect(&home, &record, &org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))])).unwrap();
+        let doc = read(&config_path(&home));
+        assert_eq!(doc["mcp"].as_object().unwrap().keys().collect::<Vec<_>>(), ["consus-issues"]);
+        assert!(doc["permission"].get("issues_*").is_none());
+        assert!(!auth.exists());
         let _ = fs::remove_dir_all(&home);
     }
 
