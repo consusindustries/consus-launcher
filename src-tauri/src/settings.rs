@@ -25,11 +25,11 @@
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
 //                    from the machine: off (default) or on
 //   UpdateNotice     (device management and this computer only)
-//   Mode             [mode] "dual": on macOS, Claude and ChatGPT open as
-//                    separate Consus copies beside the person's own
-//                    (tools/dual.rs); "locked" or anything else: the one
-//                    copy of each, as before. Exact values; a value that is
-//                    neither is not set (macOS only; Windows ignores it)
+//   Mode             [mode] "dual": Claude and ChatGPT open as separate
+//                    Consus copies beside the person's own (tools/dual.rs
+//                    on macOS, tools/dual_win.rs on Windows); "locked" or
+//                    anything else: the one copy of each, as before. Exact
+//                    values; a value that is neither is not set
 //   (none)           [connectors] the MCP servers the org turned on, e.g.
 //                    [{ "kind": "slack", "client_id": "…" }], and the ones it
 //                    wrote itself ({ "kind": "custom", … }, custom.rs); the
@@ -408,13 +408,14 @@ fn read_registry_from(managed: bool) -> Raw {
     use std::os::windows::process::CommandExt;
     let mut raw = Raw::default();
     for (key, is_managed) in REG_SOURCES.into_iter().filter(|(_, m)| *m == managed) {
-        let slots: [(&str, &mut Option<Value>); 6] = [
+        let slots: [(&str, &mut Option<Value>); 7] = [
             ("EndpointURL", &mut raw.endpoint),
             ("ComplianceLevel", &mut raw.level),
             ("Tools", &mut raw.tools),
             ("OrgName", &mut raw.org_name),
             ("UpdateNotice", &mut raw.update_notice),
             ("WebAccess", &mut raw.web_access),
+            ("Mode", &mut raw.mode),
         ];
         for (name, slot) in slots {
             if slot.is_some() {
@@ -424,7 +425,9 @@ fn read_registry_from(managed: bool) -> Raw {
             let found = out
                 .ok()
                 .filter(|o| o.status.success())
-                .and_then(|o| parse_reg(&String::from_utf8_lossy(&o.stdout), name));
+                .and_then(|o| parse_reg(&String::from_utf8_lossy(&o.stdout), name))
+                // A Mode that is neither value is not set here.
+                .filter(|v| name != "Mode" || mode_of(v).is_some());
             if let Some(v) = found {
                 *slot = Some(v);
                 raw.managed |= is_managed;
@@ -709,8 +712,8 @@ pub fn save_models(key: &str, models: &Value) {
     }
 }
 
-/// The last list read with `key`, if any.
-#[cfg(target_os = "macos")]
+/// The last list read with `key`, if any (the `consus` command).
+#[cfg(any(target_os = "macos", windows))]
 pub fn saved_models(key: &str) -> Option<Value> {
     let text = fs::read_to_string(MODELS_PATH.get()?).ok()?;
     serde_json::from_str::<SavedModels>(&text).ok().filter(|s| s.key_hash == key_hash(key) && s.models.is_array()).map(|s| s.models)

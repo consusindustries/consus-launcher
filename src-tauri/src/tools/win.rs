@@ -621,10 +621,290 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
     Ok(())
 }
 
+/// What starts Claude Code or Codex for the `consus` command (command.rs),
+/// in the person's own folder. The tile's setup, with what the macOS
+/// command keeps that the tile, starting in an empty folder, does not need:
+/// Claude Code starts with the launcher's --settings file, which a folder's
+/// own .claude/settings.json cannot override; Codex gets its key from the
+/// helper, never from a variable a folder's config could hand on, and the
+/// person's own CONSUS_API_KEY is cleared for the same reason.
+pub(super) fn session(
+    host: &dyn super::Host,
+    t: Tool,
+    models: &Value,
+    target: &Target,
+    person: Vec<(String, String)>,
+    rest: &[std::ffi::OsString],
+) -> Result<super::command::Session, String> {
+    let home = host.home().ok_or("No home folder.")?;
+    let helper_dir = host.config_dir().ok_or("No folder for the launcher's files.")?;
+    let named = |drop: &dyn Fn(&str) -> bool| -> Vec<String> {
+        std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).filter(|k| drop(&k.to_uppercase())).collect()
+    };
+    match t {
+        Tool::Code => {
+            let exe = terminal_cli(t).ok_or("Claude Code is not installed.")?;
+            let locked = claude_code_policy();
+            let helper = helper_path(&helper_dir, CODE_HELPER_NAME);
+            if !locked {
+                config::write_helper(&helper)?;
+                claude_code::write_settings(&home, &helper, models, target)?;
+            }
+            launch_claude_connectors(host, &home, target, locked);
+            let doc = claude_code::session_settings(&helper, models, target, locked, &person)?;
+            let file = claude_code::write_session_settings(&home, &doc)?;
+            let mut args = vec!["--settings".into(), file.into_os_string()];
+            args.extend(rest.iter().cloned());
+            Ok(super::command::Session {
+                title: "Consus - Claude Code",
+                unset: named(&|n| super::terminal::CLAUDE_SCRUB.matches(n)),
+                set: vec![
+                    ("CLAUDE_CONFIG_DIR".into(), claude_code::profile_dir(&home).display().to_string()),
+                    ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()),
+                ],
+                program: exe,
+                args,
+            })
+        }
+        Tool::Codex => {
+            let exe = terminal_cli(t).ok_or("Codex is not installed.")?;
+            keychain::get_key().ok_or("Not signed in. Open Consus Launcher and sign in first.")?;
+            let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
+            config::write_helper(&helper)?;
+            let profile = codex::profile_dir(&home);
+            std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+            let mut list = cli_command(&exe);
+            list.args(["debug", "models", "--bundled"]).env("CODEX_HOME", &profile).creation_flags(CREATE_NO_WINDOW);
+            let bundled = output_within(&mut list, Duration::from_secs(20)).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if bundled.is_none() {
+                host.notice(key(t), CODEX_NO_LIST);
+            }
+            codex::write_config(&home, models, bundled.as_ref(), target, Some(&helper))?;
+            super::connectors::stop_codex_daemon(host, &home);
+            let mut args: Vec<std::ffi::OsString> = Vec::new();
+            if exe.ends_with(PACKAGED_CODEX) {
+                args.push("--no-daemon".into());
+            }
+            // Codex names the terminal after the folder; the command's title stays.
+            args.extend(["-c".into(), "tui.terminal_title=[]".into()]);
+            args.extend(rest.iter().cloned());
+            let mut unset = named(&|n| super::terminal::CODEX_SCRUB.matches(n));
+            unset.push("CONSUS_API_KEY".into());
+            Ok(super::command::Session {
+                title: "Consus - Codex",
+                unset,
+                set: vec![("CODEX_HOME".into(), profile.display().to_string())],
+                program: exe,
+                args,
+            })
+        }
+        _ => Err(format!("{} has no session of this kind.", name(t))),
+    }
+}
+
+// Dual mode (tools/dual_win.rs): the Consus copies of Claude and ChatGPT,
+// found, started and closed by their own data folder only. The person's own
+// app is never quit, counted or written to here while it runs.
+
+use super::dual_win::{self, WinCopy};
+
+/// Every process running from the app's install folder, as (pid, parent,
+/// command line): the copy's and the person's own, told apart by
+/// WinCopy::is_ours. By folder, not by name, which would also find Claude
+/// Code's claude.exe.
+fn app_rows(t: Tool) -> Vec<(u32, u32, String)> {
+    let Some(dir) = app_dir(t) else {
+        return Vec::new();
+    };
+    let out = hidden("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &dual_win::rows_script(&dir)]).output();
+    out.map(|o| dual_win::parse_rows(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+fn win_copy(t: Tool) -> Result<WinCopy, String> {
+    let person = env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
+    WinCopy::of(&person, t).ok_or_else(|| format!("{} is not a desktop app.", name(t)))
+}
+
+/// Whether IT set the app up for this whole computer: then, as on macOS, no
+/// copy is started (every copy would read IT's settings).
+pub fn copy_locked(t: Tool) -> bool {
+    match t {
+        Tool::Desktop => claude_desktop_policy(),
+        Tool::ChatGpt => env_dir("ProgramData").is_some_and(|d| dual_win::chatgpt_lock_files(&d).iter().any(|p| p.exists())),
+        _ => false,
+    }
+}
+
+/// Why the tile is greyed under copy_locked.
+pub fn copy_locked_here(t: Tool) -> String {
+    format!("Your IT team's settings for {} on this computer apply to every copy of it, so the launcher does not open a Consus copy.", name(t))
+}
+
+/// Whether the person's own app is open: a process in its folder that is
+/// not the copy's.
+pub fn own_app_running(t: Tool) -> bool {
+    let Ok(copy) = win_copy(t) else {
+        return false;
+    };
+    dual_win::own_running(&copy, &app_rows(t))
+}
+
+/// Closes the copy's processes, asked first, then ended. Whether all are gone.
+fn close_copy(t: Tool, copy: &WinCopy) -> bool {
+    for force in [false, true] {
+        let pids = dual_win::copy_pids(copy, &app_rows(t));
+        if pids.is_empty() {
+            return true;
+        }
+        for p in &pids {
+            let mut c = hidden("taskkill");
+            c.args(["/PID", &p.to_string(), "/T"]);
+            if force {
+                c.arg("/F");
+            }
+            let _ = c.output();
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    dual_win::copy_pids(copy, &app_rows(t)).is_empty()
+}
+
+/// Opens the Consus copy of Claude or ChatGPT beside the person's own.
+pub fn launch_copy(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Result<(), String> {
+    let copy = win_copy(t)?;
+    let installed = match t {
+        Tool::Desktop => claude_desktop_exe(),
+        _ => chatgpt_exe(),
+    };
+    let exe = installed.ok_or_else(|| format!("{} is not installed.", name(t)))?;
+    if dual_win::main_pid(&copy, &app_rows(t)).is_some() {
+        // This launcher's own (tracked by the copy, not by a pid that a
+        // hand-off may have changed): left as it is, no placement yet.
+        if ours(&app, t).iter().any(|r| r.copy) {
+            return Ok(());
+        }
+        // Left by an earlier launcher run: closed first, as on macOS, since
+        // its settings are about to change.
+        if !close_copy(t, &copy) {
+            return Err(format!("The Consus copy of {} is still running. Close it and try again.", name(t)));
+        }
+    }
+    if copy_locked(t) {
+        return Err(copy_locked_here(t));
+    }
+    let helper_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    for dir in [copy.local(), copy.roaming()] {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    match t {
+        Tool::Desktop => {
+            let helper = helper_path(&helper_dir, HELPER_NAME);
+            config::write_helper(&helper)?;
+            config::write_claude_desktop_copy(&copy.home, &helper, models, target)?;
+            let mut c = Command::new(&exe);
+            scrub(&mut c, |n| super::terminal::CLAUDE_SCRUB.matches(n));
+            c.envs(copy.env()).arg(copy.data_arg()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        }
+        _ => {
+            let dir = app_dir(t).ok_or("ChatGPT is not installed.")?;
+            keychain::get_key().ok_or("No key in the keychain. Connect first.")?;
+            let helper = helper_path(&helper_dir, CODEX_HELPER_NAME);
+            config::write_helper(&helper)?;
+            let person = env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
+            let work = claude_code::work_dir(&person).join("ChatGPT");
+            std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            let catalog = chatgpt_catalog(&app, chatgpt_codex().as_deref(), models, target, &copy.home.join(super::CHATGPT_CATALOG));
+            if let Err(miss) = catalog {
+                let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": chatgpt_no_catalog(miss) }));
+            }
+            chatgpt::write_copy_config(&copy.home, models, target, catalog.ok().as_deref(), &helper, &work)?;
+            // Inside its package, which passes no environment: the .cmd file
+            // sets the copy's variables, then starts the app.
+            let family = dual_win::family_of(&dir).ok_or_else(|| format!("{} is not a Store package folder.", dir.display()))?;
+            let wrapper = copy.home.join("start-consus-chatgpt.cmd");
+            std::fs::write(&wrapper, copy.wrapper(&exe)?).map_err(|e| format!("{}: {e}", wrapper.display()))?;
+            let script = dual_win::in_package(&family, &wrapper)?;
+            let _ = hidden("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).spawn();
+        }
+    }
+    let mut pid = None;
+    for _ in 0..40 {
+        pid = dual_win::main_pid(&copy, &app_rows(t));
+        if pid.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    let pid = pid.ok_or_else(|| format!("The Consus copy of {} did not start.", name(t)))?;
+    track(&app, Running { tool: t, pid, terminal: None, copy: true }, move || {
+        // Electron may hand off to a second process of the same copy. Gone
+        // only after three empty reads in a row: one failed PowerShell call
+        // must not drop a copy that still runs.
+        let (mut last, mut empty) = (pid, 0);
+        while empty < 3 {
+            match dual_win::main_pid(&copy, &app_rows(t)) {
+                Some(p) => (last, empty) = (p, 0),
+                None => empty += 1,
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+        last
+    });
+    Ok(())
+}
+
+/// The settings the launcher wrote into the copy's home go; its chats stay.
+fn remove_copy_settings(t: Tool, copy: &WinCopy) -> Result<(), String> {
+    match t {
+        Tool::Desktop => config::remove_claude_desktop(&copy.home),
+        _ => {
+            let catalog = copy.home.join(super::CHATGPT_CATALOG);
+            let work = env_dir("USERPROFILE").map(|h| claude_code::work_dir(&h).join("ChatGPT")).unwrap_or_default();
+            let removed = chatgpt::remove_copy_config(&copy.home, &catalog, &work);
+            let _ = std::fs::remove_file(&catalog);
+            let _ = std::fs::remove_file(copy.home.join("start-consus-chatgpt.cmd"));
+            removed.and(codex::delete_mcp_credentials_in(&copy.codex_home()))
+        }
+    }
+}
+
+/// At sign out, whatever the mode: the copy, if open, is closed by its own
+/// pids, then its settings go. Nothing when there never was one.
+pub fn sign_out_copy(t: Tool) -> Result<(), String> {
+    let copy = win_copy(t)?;
+    if !copy.home.exists() {
+        return Ok(());
+    }
+    if !close_copy(t, &copy) {
+        return Err(format!("The Consus copy of {} is still running. Close it and try again.", name(t)));
+    }
+    remove_copy_settings(t, &copy)
+}
+
+/// A copy no longer wanted (locked mode, or its tool turned off) loses its
+/// settings once it is closed; while it runs, the next start tries again.
+pub fn retire_copy(t: Tool) {
+    let Ok(copy) = win_copy(t) else {
+        return;
+    };
+    if copy.home.exists() && dual_win::copy_pids(&copy, &app_rows(t)).is_empty() {
+        let _ = remove_copy_settings(t, &copy);
+    }
+}
+
 /// On launcher exit: apps are asked to close, then ended; a console tool
 /// and everything it started is ended. Only processes this launcher started.
 pub fn terminate(mine: &[Running]) {
     for r in mine {
+        // A Consus copy by its own processes: its first pid may have handed
+        // off to another.
+        if r.copy {
+            if let Ok(c) = win_copy(r.tool) {
+                close_copy(r.tool, &c);
+            }
+            continue;
+        }
         if !alive(r.pid) {
             continue;
         }

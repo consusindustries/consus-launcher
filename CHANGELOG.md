@@ -2,6 +2,11 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
+## Unreleased
+
+- Windows, dual mode (`Mode` `dual`, or chosen in the Consus portal): the Claude and ChatGPT tiles open a Consus copy of the installed app beside the person's own, with its own folders under `%USERPROFILE%\.consus-launcher\homes`. The launcher never closes, counts or writes to the person's own app while it runs. With IT's own settings for an app on the computer, its tile says so and opens nothing. What the two still share is in SECURITY.md. Without `Mode`, nothing changes.
+- Windows: `consus claude` and `consus codex` start Claude Code or Codex in your own terminal and folder, set up as the tiles set them up, through `consus.cmd`, which the installer puts in a `bin` folder beside the launcher and adds to the computer's PATH. Uninstalling takes both away again. Open a new terminal after installing.
+
 ## v1.10.0 (2026-12-17)
 
 - macOS: `consus claude` and `consus codex` start Claude Code or Codex in your own terminal, in the folder you are in, set up as the tiles set them up. `claude` and `codex` stay yours. Each start reads your organization's settings and models fresh, with the last ones as a fallback offline; when something is missing it says so in one sentence and starts nothing. The launcher puts the command at `~/.local/bin/consus` without a password, never replaces another `consus`, and never edits your shell's startup files: the Open tab shows the line to add when that folder is not on your `PATH`. Sessions keep running when the launcher quits.

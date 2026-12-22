@@ -77,5 +77,13 @@ Each Consus copy has its own home, data, logs, caches, sign-ins, connector token
 - Files: the copies' homes are ordinary folders of the person's, readable by any program the person runs, their own apps included. macOS keeps no copy apart from another program of the same user.
 - ChatGPT's agent runs its commands with the copy's home as `HOME`, so they do not see the person's git, SSH or shell settings.
 
+**Dual mode on Windows**
+
+A Store app cannot be copied out and run (ChatGPT is one; Claude can be one or an ordinary install), so a Consus copy is the installed app started a second time with folders of its own under `%USERPROFILE%\.consus-launcher\homes\<App>`: its own `--user-data-dir`, `LOCALAPPDATA` and `APPDATA` (Claude reads its gateway settings from `%LOCALAPPDATA%\Claude-3p`), `CLAUDE_CONFIG_DIR` for Claude, and `CODEX_HOME` for ChatGPT (whose `APPDATA` and `LOCALAPPDATA` stay the person's), which starts inside its package through `Invoke-CommandInDesktopPackage` and a `.cmd` file in its home that sets them. The launcher tells a copy's processes from the person's own only by a data folder inside the copy's home in their command line, and the processes those started, and never closes, counts or writes to the person's app while it runs. IT's machine-wide settings (Claude's registry policy, Codex's files in `C:\ProgramData\OpenAI\Codex`) reach every copy, so under them no copy is opened and the tile says why. Moving back to `locked`, or turning the tool off, does not close a copy that is open, as on macOS: it keeps running on its Consus settings, which go at the launcher's next start or next read of the organization's settings after the person closes it. Signing out closes it. What is expected to stay shared with the person's own app, from how Windows treats Store packages, not yet confirmed one by one:
+- The program itself: an update of the installed app applies to the copy too.
+- Links: `claude://` and `codex://` go to the app Windows registered for the package; the Claude copy sets `disableDeepLinkRegistration`.
+- Credential Manager items, taskbar grouping, startup and notification settings that Windows keeps per package.
+- The Claude copy's agent sees the copy's `APPDATA` and `LOCALAPPDATA`, so tools it runs that keep settings there (npm, some credential helpers) do not see the person's.
+
 **Builds**
 - Release builds are made only in GitHub Actions, with CycloneDX SBOMs and SHA-256 checksums attached to each release.

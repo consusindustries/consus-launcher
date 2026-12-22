@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "resources": {
+      "installer/consus.cmd": "bin/consus.cmd",
+      "installer/consus": "bin/consus"
+    },
+    "windows": {
+      "wix": {
+        "fragmentPaths": [
+          "installer/consus-path.wxs"
+        ],
+        "componentRefs": [
+          "ConsusCommandPath"
+        ]
+      }
+    }
+  }
+}
