@@ -326,21 +326,61 @@ fn consus_model<'a>(v: Option<&'a Value>, ids: &[String]) -> Option<&'a str> {
 /// { "*": action }; OpenCode lets the last matching key win, and the
 /// launcher's keys come after "*".
 fn set_permission(doc: &mut Map<String, Value>, ours: Map<String, Value>) -> Result<(), String> {
-    let mut rules = match doc.get("permission") {
-        None => Map::new(),
-        Some(Value::Object(o)) => o.clone(),
-        Some(Value::String(action)) => Map::from_iter([("*".to_string(), json!(action))]),
-        Some(_) => return Err("'permission' is not an object".into()),
-    };
+    let mut rules = permission_rules(doc)?;
     for k in crate::policy::policy().opencode_owned_permissions() {
         rules.remove(&k);
     }
     rules.extend(ours);
+    put_permission_rules(doc, rules);
+    Ok(())
+}
+
+fn permission_rules(doc: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    match doc.get("permission") {
+        None => Ok(Map::new()),
+        Some(Value::Object(o)) => Ok(o.clone()),
+        Some(Value::String(action)) => Ok(Map::from_iter([("*".to_string(), json!(action))])),
+        Some(_) => Err("'permission' is not an object".into()),
+    }
+}
+
+fn put_permission_rules(doc: &mut Map<String, Value>, rules: Map<String, Value>) {
     if rules.is_empty() {
         doc.remove("permission");
     } else {
         doc.insert("permission".into(), Value::Object(rules));
     }
+}
+
+/// The rule for every tool of one server. OpenCode names an MCP tool
+/// <server>_<tool> and asks under that name, in 1.x (mcp/catalog.ts:119,
+/// session/tools.ts:408, and tool/code-mode.ts:147 for its scripts) and in
+/// 2.x (V2 core/src/tool/mcp.ts:30, 105, scripts included).
+fn ask_rule(server: &str) -> String {
+    format!("{server}_*")
+}
+
+/// Sets "ask" for each server in `now` and drops the rules of the ones in
+/// `owned` that went, so the person agrees before an org connector's tool
+/// runs (decision:connector-tools-ask-first); without a rule OpenCode runs
+/// them all. A "deny" there is the person's own and stays: it is stricter.
+/// The file's keys are sorted and OpenCode takes the last rule that
+/// matches: "*" sorts before every server name, so it never undoes these,
+/// while the person's rule for one named tool comes after and wins.
+fn set_ask_rules(doc: &mut Map<String, Value>, owned: &[String], now: &[String]) -> Result<(), String> {
+    let mut rules = permission_rules(doc)?;
+    let deny = json!("deny");
+    for name in owned.iter().filter(|n| !now.contains(n)) {
+        if rules.get(&ask_rule(name)) != Some(&deny) {
+            rules.remove(&ask_rule(name));
+        }
+    }
+    for name in now {
+        if rules.get(&ask_rule(name)) != Some(&deny) {
+            rules.insert(ask_rule(name), json!("ask"));
+        }
+    }
+    put_permission_rules(doc, rules);
     Ok(())
 }
 
@@ -363,7 +403,8 @@ fn mcp_entry(r: &Remote) -> Value {
 /// (decision:launcher-connector-writers-uniform): makes `mcp` in the
 /// launcher's opencode.json hold exactly `remotes` among the names the
 /// launcher owns, leaves the person's own servers, and records those names
-/// under "opencode". An empty list removes them (sign out, tool off). The
+/// under "opencode". Each comes with a rule that asks before its tools run
+/// (set_ask_rules). An empty list removes them (sign out, tool off). The
 /// file is written first and the names recorded after, under the record's
 /// lock; a server that goes also loses its 1.x tokens (forget_tokens) before
 /// its name is forgotten, so a failure is retried at the next run. A file
@@ -378,17 +419,18 @@ fn write_connectors(home: &Path, remotes: &[Remote], record: &Path) -> Result<()
         }
         let path = config_path(home);
         let mut doc = read_object(&path)?;
+        let before = doc.clone();
         let mut servers = match doc.remove("mcp") {
             None => Map::new(),
             Some(Value::Object(o)) => o,
             Some(_) => return Err(format!("{}: 'mcp' is not an object", path.display())),
         };
-        let before = servers.clone();
         let now = custom::merge_owned(&mut servers, &owned, remotes.iter().map(|r| (r.name.clone(), mcp_entry(r))).collect());
-        if servers != before {
-            if !servers.is_empty() {
-                doc.insert("mcp".into(), Value::Object(servers));
-            }
+        if !servers.is_empty() {
+            doc.insert("mcp".into(), Value::Object(servers));
+        }
+        set_ask_rules(&mut doc, &owned, &now)?;
+        if doc != before {
             fs::create_dir_all(profile_dir(home)).map_err(|e| e.to_string())?;
             write_object(&path, doc)?;
         }
@@ -846,6 +888,59 @@ mod tests {
         sign_out(&home, &record).unwrap();
         assert_eq!(read(&config_path(&home))["mcp"], json!({ "mine": { "type": "local", "command": ["x"] } }));
         assert_eq!(read(&auth), json!({ "mine": { "tokens": { "accessToken": "m" } } }));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_person_is_asked_before_an_org_connectors_tool_runs() {
+        let home = temp_home("mcp-ask");
+        let record = home.join("connectors.json");
+        fs::create_dir_all(profile_dir(&home)).unwrap();
+        fs::write(
+            config_path(&home),
+            r#"{ "mcp": { "docs": { "type": "remote", "url": "https://person.example" } },
+                 "permission": { "*": "allow", "issues_*": "allow", "issues_read": "allow", "wiki_*": "deny" } }"#,
+        )
+        .unwrap();
+        let server = |n: &str| json!({ "type": "http", "url": format!("https://{n}.example/mcp") });
+        let t = org(&[("issues", server("i")), ("docs", server("d")), ("wiki", server("w")), ("9-x", server("x"))]);
+        connect(&home, &record, &t).unwrap();
+        let text = fs::read_to_string(config_path(&home)).unwrap();
+        let rules = read(&config_path(&home))["permission"].clone();
+        assert_eq!(rules["issues_*"], "ask", "a blanket allow for the org's server does not stand");
+        assert_eq!(rules["9-x_*"], "ask");
+        assert_eq!(rules["wiki_*"], "deny", "stricter, and the person's own");
+        assert_eq!(rules["issues_read"], "allow", "the person's rule for one tool stays");
+        assert!(rules.get("docs_*").is_none(), "docs is the person's own server");
+        assert_eq!(rules["websearch"], "deny", "the launcher's other rules stay");
+        // OpenCode takes the last match, so "*" has to come before ours in the file.
+        let at = |k: &str| text.find(&format!("\"{k}\":")).unwrap();
+        assert!(at("*") < at("9-x_*") && at("*") < at("issues_*") && at("issues_*") < at("issues_read"));
+        let unchanged = fs::metadata(config_path(&home)).unwrap().modified().unwrap();
+        write_connectors(&home, &Remote::all(&t.custom), &record).unwrap();
+        assert_eq!(fs::metadata(config_path(&home)).unwrap().modified().unwrap(), unchanged, "nothing to change, nothing written");
+
+        // The org drops one, then the person signs out.
+        connect(&home, &record, &org(&[("9-x", server("x"))])).unwrap();
+        let rules = read(&config_path(&home))["permission"].clone();
+        assert!(rules.get("issues_*").is_none());
+        assert_eq!(rules["9-x_*"], "ask");
+        sign_out(&home, &record).unwrap();
+        assert_eq!(read(&config_path(&home))["permission"], json!({ "*": "allow", "issues_read": "allow", "wiki_*": "deny" }));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_connector_whose_name_the_last_build_wrote_without_a_rule_gets_one() {
+        let home = temp_home("mcp-ask-late");
+        let record = home.join("connectors.json");
+        let t = org(&[("issues", json!({ "type": "http", "url": "https://i.example/mcp" }))]);
+        connect(&home, &record, &t).unwrap();
+        let mut doc = read(&config_path(&home));
+        doc["permission"].as_object_mut().unwrap().remove("issues_*");
+        fs::write(config_path(&home), doc.to_string()).unwrap();
+        connect(&home, &record, &t).unwrap();
+        assert_eq!(read(&config_path(&home))["permission"]["issues_*"], "ask");
         let _ = fs::remove_dir_all(&home);
     }
 
