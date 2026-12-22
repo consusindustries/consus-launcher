@@ -524,7 +524,7 @@ mod tests {
     /// Codex's top-level keys. One of these written below a [table] header
     /// is silently read as a key of that table, so the text must keep them
     /// above the first header; toml_edit alone cannot tell.
-    const CODEX_TOP_LEVEL: [&str; 10] = [
+    const CODEX_TOP_LEVEL: [&str; 11] = [
         "model",
         "model_provider",
         "model_reasoning_effort",
@@ -533,6 +533,7 @@ mod tests {
         "approval_policy",
         "approvals_reviewer",
         "sandbox_mode",
+        "suppress_unstable_features_warning",
         "check_for_update_on_startup",
         "model_catalog_json",
     ];
