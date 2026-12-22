@@ -1,9 +1,10 @@
 // Dual mode on Windows: Claude and ChatGPT open as Consus copies
 // beside the person's own, as tools/dual.rs does on macOS.
 //
-// Unlike macOS there is no copy of the app. Both are Store packages, which
-// Windows will not let anyone copy out and run, so the Consus copy is the
-// installed app started a second time with homes of its own:
+// Unlike macOS there is no copy of the app. ChatGPT is a Store package, and
+// Claude can be one or an ordinary install; Windows will not let anyone copy
+// a Store package out and run it, so the Consus copy is the installed app
+// started a second time with homes of its own:
 // - Claude: --user-data-dir, and LOCALAPPDATA and APPDATA pointed into the
 //   copy's home. Claude's code (read 2026-12-18 in Claude 19.9903.1 for
 //   macOS, which carries the win32 branch) reads its gateway settings from
@@ -29,7 +30,8 @@
 // Nothing here finds, quits or counts a process any other way.
 //
 // Run on Windows 11 (ARM64) on 2026-12-21: both copies open beside the
-// person's own apps, and sign out closes only the copies.
+// person's own apps, and sign out closes only the copies. Claude there was
+// the ordinary install; its Store package has not been run this way.
 
 // Built everywhere so its tests run on macOS; used only by Windows builds.
 #![cfg_attr(not(windows), allow(dead_code))]
