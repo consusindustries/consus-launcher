@@ -18,7 +18,7 @@ The org's device policy can now say what order tools list models in and which on
 start on; and it can carry MCP servers the organization wrote itself, as JSON. The
 launcher applies the order in every tool it sets up, and writes each custom server into
 Claude Desktop and Claude Code the way it writes Slack today, after checking it again
-(remote ones go to Codex CLI and ChatGPT too; see the README, Connectors).
+(remote ones go to Codex CLI, ChatGPT and OpenCode too; see the README, Connectors).
 It keeps a record of the servers it added, so one removed in the portal is removed from
 the machine and a person's own servers are left alone, and it tells the person once when
 their organization adds or changes one.
@@ -76,8 +76,8 @@ their organization adds or changes one.
   there and run a command, which is the thing refusing `command` is for. So on that path
   the launcher adds a custom server by starting Claude Code's script with `node` and no
   shell, or it does not add it (below). This is a rule, not something to test and see.
-- **Claude Desktop, Claude Code, Codex CLI and ChatGPT only** for custom servers. Pi,
-  OpenCode, Cline, Factory and VS Code get none yet. Slack stays in the two Claude apps,
+- **Claude Desktop, Claude Code, Codex CLI, ChatGPT and OpenCode only** for custom servers.
+  Pi, Cline, Factory and VS Code get none yet. Slack stays in the two Claude apps,
   for the reasons in `docs/device-policy-connectors.md`.
 - **Nothing from device management.** There is no `Models` or `Connectors` org setting.
   The device-management path for both is the lock files the portal renders.
