@@ -2,6 +2,10 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
+## Unreleased
+
+- ChatGPT and Codex on macOS: the launcher no longer writes `prefer_mxc = true`, a setting for Windows only that made Codex show an "under development" warning at each start. A Mac that has the line from 1.11.0 loses it the next time the launcher opens the app, or at sign out. On Windows nothing changes.
+
 ## v1.11.0 (2026-12-21)
 
 - Windows, dual mode (`Mode` `dual`, or chosen in the Consus portal): the Claude and ChatGPT tiles open a Consus copy of the installed app beside the person's own, with its own folders under `%USERPROFILE%\.consus-launcher\homes`. The launcher never closes, counts or writes to the person's own app while it runs. With IT's own settings for an app on the computer, its tile says so and opens nothing. What the two still share is in SECURITY.md. Without `Mode`, nothing changes.
