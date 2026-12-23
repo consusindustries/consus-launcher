@@ -356,6 +356,7 @@ mod tests {
         let work = claude_code::work_dir(&home).display().to_string();
         assert_eq!(doc["projects"][work.as_str()]["trust_level"].as_str(), Some("trusted"));
         assert!(catalog_path(&home).exists());
+        assert_eq!(doc["features"].get("prefer_mxc").is_some(), cfg!(windows), "the Windows sandbox line is for Windows only");
 
         remove_config(&home).unwrap();
         let doc: DocumentMut = fs::read_to_string(config_path(&home)).unwrap().parse().unwrap();
