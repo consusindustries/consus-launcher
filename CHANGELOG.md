@@ -4,7 +4,7 @@ What changed in each release. Each release's GitHub page shows its section.
 
 ## Unreleased
 
-- The launcher's window can always be found. It is no longer pinned behind other windows while a tool runs: the Dock or taskbar icon, Cmd-Tab or Alt-Tab, and opening the app again each bring it back, and on Windows a second start brings the running launcher forward. A launched tool still comes to the front once; click its tile to bring it forward again.
+- The launcher's window can always be found. It is no longer pinned behind other windows while a tool runs: the Dock or taskbar icon, Cmd-Tab or Alt-Tab, and opening the app again each bring it back, and on Windows a second start brings the running launcher forward. A launched tool still comes to the front once; on macOS, click its tile to bring it forward again (on Windows, only VS Code's).
 - A menu bar (macOS) or notification area (Windows) icon: who is signed in, open the window, open a ready tool, quit.
 - Quitting asks first when it would close tools the launcher started, and names them. On macOS the close button hides the window and keeps the tools running; on Windows it offers to minimize instead.
 - A new look that matches consus.io: a solid window in every state, IBM Plex and Neutral Face, keyboard navigation (type to find a tool, arrow keys, Enter).

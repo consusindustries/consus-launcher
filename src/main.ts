@@ -126,6 +126,8 @@ type View = "loading" | "signin" | "problem" | "home" | "account" | "tool";
 
 function setView(v: View): void {
   $("app").dataset.view = v;
+  // A note is gone once its tool's page, where it was shown, is left.
+  if (v !== "tool") retireNote();
   syncBar();
 }
 
@@ -765,8 +767,13 @@ const opening = new Set<Tool>();
 // A launch that failed: the short message on the tile, the whole for Copy.
 const errors = new Map<Tool, string>();
 // A tile's notice (a connector that could not be set, or one the org added),
-// kept through refreshes and cleared when that tool is next opened.
+// kept through refreshes and launches until the tool's page, where the whole
+// note is shown, has been opened and left. The backend tells each only once.
 const notices = new Map<Tool, string>();
+// The tool whose page is showing its note now.
+let noteShown: Tool | null = null;
+// Tools waiting on the folder dialog of "New window in a folder…".
+const folderAsking = new Set<Tool>();
 // Set after a "Get it" click: the download opened in the browser.
 const downloading = new Set<Tool>();
 // The tools the launcher sets up, at the last refresh: allowed, installed,
@@ -785,6 +792,20 @@ function stateOf(k: Tool): TileState {
   if (st.no_models) return "nomodels";
   if (errors.has(k)) return "error";
   return "ready";
+}
+
+// Whether the launcher can bring a running tool's window forward. On
+// Windows only VS Code's: a second launch of any other tool leaves its
+// window where it is.
+function canShow(k: Tool): boolean {
+  return PLATFORM === "mac" || k === "vscode";
+}
+
+function retireNote(): void {
+  if (!noteShown) return;
+  notices.delete(noteShown);
+  noteShown = null;
+  renderTools();
 }
 
 // Running first, then ready, then what cannot open now.
@@ -809,6 +830,10 @@ function tileHtml(k: Tool): string {
   let sub = esc(m.desc);
   let go = "Open";
   let subClass = "sb";
+  // A failed launch is shown while the tool runs too ("New window in a
+  // folder…" fails while a session is open).
+  const err = errors.get(k);
+  const note = notices.get(k);
   if (s === "missing") {
     sub = downloading.has(k) ? "Download opened in your browser. Install it, then come back." : `Not installed. Get it from ${esc(m.site)}.`;
     go = `Get it ${svg("out")}`;
@@ -817,29 +842,34 @@ function tileHtml(k: Tool): string {
   } else if (s === "opening") {
     sub = "Setting it up for Consus…";
     go = `<span class="spinner" aria-hidden="true"></span>Opening`;
+  } else if (err && (s === "error" || s === "running")) {
+    subClass += " err";
+    sub = svg("alert") + "<span>" + esc(shortError(err)) + "</span>";
+    go = s === "running" ? (canShow(k) ? "Show" : "Running") : "Try again";
+  } else if (note && (s === "ready" || s === "running")) {
+    // The note itself, so it is read here or on the tool's page.
+    sub = svg("info") + "<span>" + esc(note) + "</span>";
+    if (s === "running") go = canShow(k) ? "Show" : "Running";
   } else if (s === "running") {
     sub = "Running";
-    const canShow = PLATFORM === "mac" || k === "vscode";
-    go = canShow ? "Show" : "Running";
-  } else if (s === "error") {
-    sub = svg("alert") + "<span>" + esc(shortError(errors.get(k))) + "</span>";
-    go = "Try again";
-  } else if (notices.has(k)) {
-    // The note itself is on the tool's page; the tile only says there is one.
-    sub = svg("info") + "<span>New note. See details.</span>";
+    go = canShow(k) ? "Show" : "Running";
   } else if (st.managed) {
     subClass += " managed";
     sub = svg("lock") + "<span>Managed by your organization</span>";
   }
-  const label = `${m.name}: ${s === "missing" ? "not installed, get it" : s === "running" ? "running, show it" : s === "nomodels" ? "unavailable" : s === "opening" ? "opening" : "open"}`;
+  // With the list collapsed to icons, the icon carries the mark and the
+  // tooltip the words.
+  const flag = err && (s === "error" || s === "running") ? "error" : note && s !== "opening" ? "note" : "";
+  const tip = flag === "error" ? `${m.name}: ${shortError(err)}` : flag === "note" ? `${m.name}: ${note}` : m.name;
+  const label = `${m.name}: ${s === "missing" ? "not installed, get it" : s === "running" ? (canShow(k) ? "running, show it" : "running") : s === "nomodels" ? "unavailable" : s === "opening" ? "opening" : "open"}${flag === "error" ? ". The last try failed" : flag === "note" ? ". New note" : ""}`;
   const disabled = s === "nomodels" || s === "opening" ? ' aria-disabled="true"' : "";
   let more = "";
-  if (s === "error") more += `<button class="btn is-ghost sm" data-copy-err="${k}">Copy details</button>`;
+  if (err && (s === "error" || s === "running")) more += `<button class="btn is-ghost sm" data-copy-err="${k}">Copy details</button>`;
   if ((k === "code" || k === "codex") && commandShown && (s === "ready" || s === "running")) {
-    more += `<button class="btn is-ghost sm" data-new="${k}">New window in a folder…</button>`;
+    more += `<button class="btn is-ghost sm" data-new="${k}"${folderAsking.has(k) ? " disabled" : ""}>New window in a folder…</button>`;
   }
   return (
-    `<li data-app="${k}"><button class="tool" data-app="${k}" data-state="${s}" aria-label="${esc(label)}" title="${esc(m.name)}"${disabled}>` +
+    `<li data-app="${k}"><button class="tool" data-app="${k}" data-state="${s}"${flag ? ` data-flag="${flag}"` : ""} aria-label="${esc(label)}" title="${esc(tip)}"${disabled}>` +
     iconHtml(k) +
     `<span class="txt"><span class="nm">${esc(m.name)}</span><span class="${subClass}">${sub}</span></span>` +
     `<span class="go">${go}</span></button>` +
@@ -849,25 +879,38 @@ function tileHtml(k: Tool): string {
   );
 }
 
+// The tiles as last drawn, and whether a press on them is under way: a
+// redraw then (the window's focus refreshes the tools) would remove the
+// pressed button and lose its click, so it waits for the press to end.
+let toolsHtml = "";
+let pressing = false;
+let redrawLater = false;
+
 function renderTools(): void {
   const list = $("tools");
-  const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".tool")?.dataset.app;
   const shown = shownTools();
-  list.innerHTML = shown.map(tileHtml).join("");
-  list.querySelectorAll<HTMLImageElement>(".ic img").forEach((img) => {
-    img.onerror = () => {
-      const ic = img.parentElement!;
-      const k = ic.closest<HTMLElement>("[data-app]")?.dataset.app ?? "";
-      ic.classList.remove("real");
-      ic.textContent = isTool(k) ? META[k].glyph : "";
-    };
-  });
+  const html = shown.map(tileHtml).join("");
+  if (html !== toolsHtml && pressing) {
+    redrawLater = true;
+  } else if (html !== toolsHtml) {
+    toolsHtml = html;
+    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".tool")?.dataset.app;
+    list.innerHTML = html;
+    list.querySelectorAll<HTMLImageElement>(".ic img").forEach((img) => {
+      img.onerror = () => {
+        const ic = img.parentElement!;
+        const k = ic.closest<HTMLElement>("[data-app]")?.dataset.app ?? "";
+        ic.classList.remove("real");
+        ic.textContent = isTool(k) ? META[k].glyph : "";
+      };
+    });
+    if (focused) list.querySelector<HTMLElement>(`.tool[data-app="${focused}"]`)?.focus();
+  }
   $("toolsWait").hidden = statuses !== null;
   const anyAllowed = TOOLS.some((k) => statuses?.[k]?.allowed);
   const empty = $("toolsEmpty");
   empty.hidden = statuses === null || shown.length > 0;
   empty.textContent = !anyAllowed ? "Your organization has not enabled any tools in the launcher." : "No tool matches that name.";
-  if (focused) list.querySelector<HTMLElement>(`.tool[data-app="${focused}"]`)?.focus();
   renderRunning();
   syncTray();
 }
@@ -877,11 +920,10 @@ function renderRunning(): void {
   const open = TOOLS.filter((k) => running.has(k));
   $("runningList").innerHTML = open
     .map((k) => {
-      const canShow = PLATFORM === "mac" || k === "vscode";
       return (
         `<li>${iconHtml(k)}<span class="nm">${esc(META[k].name)}</span>` +
         `<span class="state"><i class="dot" aria-hidden="true"></i>Running</span>` +
-        (canShow ? `<button class="btn is-outline sm" data-show="${k}">Bring forward</button>` : "") +
+        (canShow(k) ? `<button class="btn is-outline sm" data-show="${k}">Bring forward</button>` : "") +
         `</li>`
       );
     })
@@ -975,30 +1017,44 @@ async function launchTool(key: Tool): Promise<void> {
   const wasRunning = running.has(key);
   opening.add(key);
   errors.delete(key);
-  // Cleared before the launch, not after: a notice sent during it must stay.
-  notices.delete(key);
   if (view() === "account") setView("home");
   renderTools();
   if (view() === "tool" && detailTool === key) showToolDetail(key);
+  let failed = false;
   try {
     await invoke("launch_tool", { tool: key, rect: await stageRect(), models: currentModels ?? [] });
     running.add(key);
-    // The steps belong to VS Code; another tool's window takes the stage.
-    if (key === "vscode") showVsCodeSteps();
-    else if (!wasRunning) $("vscodeSteps").hidden = true;
+    // The steps belong to VS Code, on the home view; another tool's window
+    // takes the stage.
+    if (key === "vscode") {
+      setView("home");
+      showVsCodeSteps();
+    } else if (!wasRunning) $("vscodeSteps").hidden = true;
   } catch (err) {
     errors.set(key, String(err));
     lastProblem = `${META[key].name}: ${String(err)}`;
+    failed = true;
   } finally {
     opening.delete(key);
     renderTools();
     if (view() === "tool" && detailTool === key) showToolDetail(key);
+    else if (failed) showFailureWhenCollapsed(key);
   }
 }
 
+// The collapsed list has no room for the error: the tool's page, which
+// shows it in full, opens instead.
+function showFailureWhenCollapsed(key: Tool): void {
+  if ($("app").dataset.panel === "rail" && K.def) showToolDetail(key);
+}
+
 async function launchInFolder(key: Tool): Promise<void> {
+  // One folder dialog at a time for each tool: a double click asks once.
+  if (folderAsking.has(key)) return;
+  folderAsking.add(key);
   errors.delete(key);
-  notices.delete(key);
+  renderTools();
+  let failed = false;
   try {
     // False: the person closed the folder dialog; nothing opened.
     const opened = await invoke<boolean>("launch_tool_in_folder", { tool: key, rect: await stageRect(), models: currentModels ?? [] });
@@ -1009,8 +1065,13 @@ async function launchInFolder(key: Tool): Promise<void> {
   } catch (err) {
     errors.set(key, String(err));
     lastProblem = `${META[key].name}: ${String(err)}`;
+    failed = true;
+  } finally {
+    folderAsking.delete(key);
   }
   renderTools();
+  if (view() === "tool" && detailTool === key) showToolDetail(key);
+  else if (failed) showFailureWhenCollapsed(key);
 }
 
 // VS Code cannot take the key from the launcher, so every time it opens the
@@ -1058,6 +1119,28 @@ function wireTools(): void {
     const k = tile?.dataset.app ?? "";
     if (isTool(k)) void launchTool(k);
   });
+  // A redraw asked for during a press waits until after its click.
+  // (A release the page never hears of ends the wait after five seconds.)
+  let pressTimer = 0;
+  $("tools").addEventListener("pointerdown", () => {
+    pressing = true;
+    clearTimeout(pressTimer);
+    pressTimer = window.setTimeout(released, 5000);
+  });
+  const released = (): void => {
+    clearTimeout(pressTimer);
+    if (!pressing) return;
+    pressing = false;
+    setTimeout(() => {
+      if (redrawLater && !pressing) {
+        redrawLater = false;
+        renderTools();
+      }
+    }, 0);
+  };
+  window.addEventListener("pointerup", released);
+  window.addEventListener("pointercancel", released);
+  window.addEventListener("blur", released);
   $("runningList").addEventListener("click", (e) => {
     const k = (e.target as HTMLElement).closest<HTMLElement>("[data-show]")?.dataset.show ?? "";
     if (isTool(k)) void launchTool(k);
@@ -1108,6 +1191,8 @@ function wireTools(): void {
 let detailTool: Tool | null = null;
 
 function showToolDetail(k: Tool): void {
+  // Another tool's page replaces this one: its note has been seen.
+  if (noteShown && noteShown !== k) retireNote();
   detailTool = k;
   const m = META[k];
   const d = DETAILS[k];
@@ -1139,6 +1224,7 @@ function showToolDetail(k: Tool): void {
   const note = notices.get(k);
   $("toolNote").hidden = !note;
   $("toolNoteT").textContent = note ?? "";
+  if (note) noteShown = k;
   const err = errors.get(k);
   $("toolErr").hidden = !err;
   if (err) {
@@ -1146,7 +1232,8 @@ function showToolDetail(k: Tool): void {
     $("toolErrNext").textContent = "Nothing was changed by this attempt that sign out would not undo. Try again; if it happens again, copy the details for your IT team.";
   }
   const open = $<HTMLButtonElement>("toolOpen");
-  open.hidden = s === "nomodels" || s === "checking";
+  // A running tool whose window the launcher cannot bring forward gets no button.
+  open.hidden = s === "nomodels" || s === "checking" || (s === "running" && !canShow(k));
   open.innerHTML = s === "missing" ? `Get ${esc(m.name)} ${svg("out")}` : s === "running" ? "Bring forward" : `Open ${esc(m.name)}`;
   if (s === "nomodels") $("toolRows").insertAdjacentHTML("afterbegin", `<div><dt>Unavailable</dt><dd>${esc(st?.no_models ?? "")}</dd></div>`);
   setView("tool");
@@ -1196,6 +1283,8 @@ function syncTray(): void {
       : `Signed in as ${K.def.user}`;
   const tools = K.def && !settingsError
     ? TOOLS.filter((k) => ["ready", "running", "error"].includes(stateOf(k)) && statuses?.[k]?.allowed)
+        // "Show" only where the launcher can bring the window forward.
+        .filter((k) => !running.has(k) || canShow(k))
         .sort((a, b) => RANK[stateOf(a)] - RANK[stateOf(b)])
         .map((k) => ({ key: k, label: (running.has(k) ? "Show " : "Open ") + META[k].name }))
     : [];
@@ -1289,19 +1378,26 @@ interface Update {
 
 // The portal's note of the newest launcher, read at start and twice a day.
 // The launcher never updates itself: this only points at the download, as
-// a quiet line in the panel, never a dialog.
+// a quiet line in the panel, never a dialog. The sign-in and problem screens,
+// which have no panel, show the same line, and the collapsed panel keeps its
+// dot.
 async function checkUpdate(): Promise<void> {
   const u = await invoke<Update | null>("check_update").catch(() => null);
-  const b = $("update");
-  if (!u) {
-    b.hidden = true;
-    return;
+  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-update]")) {
+    if (!u) {
+      b.hidden = true;
+      continue;
+    }
+    const have = `You have ${version || "an older version"}. Download and install it; the launcher does not update itself.`;
+    b.innerHTML =
+      `<i class="dot" aria-hidden="true"></i><span><b>Update available: ${esc(u.version)}</b><br>${esc(have)}</span>` +
+      `<span class="go">Download ${svg("out")}</span>`;
+    // The collapsed panel shows only the dot: the words go in the tooltip.
+    b.title = `Update available: ${u.version}. ${have}`;
+    b.setAttribute("aria-label", b.title);
+    b.onclick = () => void openUrl(u.url);
+    b.hidden = false;
   }
-  b.innerHTML =
-    `<i class="dot" aria-hidden="true"></i><span><b>Update available: ${esc(u.version)}</b><br>You have ${esc(version || "an older version")}. Download and install it; the launcher does not update itself.</span>` +
-    `<span class="go">Download ${svg("out")}</span>`;
-  b.onclick = () => void openUrl(u.url);
-  b.hidden = false;
 }
 
 // ---------- Window ----------

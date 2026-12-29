@@ -82,6 +82,7 @@
                 <p class="field-err" id="keyErr" role="alert"></p></li>
             </ol>
           </details>
+          <button class="update on-stage" data-update hidden></button>
         </div>
       </section>
 
@@ -97,6 +98,7 @@
             <button class="btn is-ghost" data-copy-diag>Copy diagnostics</button>
           </div>
           <p class="small copied" id="problemCopied" aria-live="polite"></p>
+          <button class="update on-stage" data-update hidden></button>
         </div>
       </section>
 
@@ -207,7 +209,7 @@
       </div>
 
       <div class="panel-foot">
-        <button class="update" id="update" hidden></button>
+        <button class="update" id="update" data-update hidden></button>
         <!-- Shown only when something is wrong; all is well is just the dot. -->
         <button class="foot-alert" id="connWarn" hidden><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span class="lbl" id="connWarnT"></span></button>
         <div class="foot-row">

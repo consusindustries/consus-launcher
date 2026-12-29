@@ -23,9 +23,15 @@ const OPEN_TOOL: &str = "open-tool:";
 /// not asked about again.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
+/// macOS: set when the window was closed in full screen, so it hides once it
+/// has left full screen.
+static HIDE_AFTER_FULL_SCREEN: AtomicBool = AtomicBool::new(false);
+
 /// Brings the window back from wherever it is: minimized, hidden, or behind
 /// other windows.
 pub fn show_main(app: &AppHandle) {
+    // Asked back before a close in full screen finished: stay shown.
+    HIDE_AFTER_FULL_SCREEN.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -62,7 +68,8 @@ pub fn quit_launcher(app: AppHandle) {
 ///
 /// macOS: hides the window. The launcher stays in the Dock and the menu bar,
 /// and the tools it started keep running; the Dock icon, Cmd-Tab, the menu
-/// bar icon and opening the app again bring the window back.
+/// bar icon and opening the app again bring the window back. In full screen
+/// it leaves full screen first, then hides.
 ///
 /// Windows: a hidden window has no taskbar button and no Alt-Tab entry, so
 /// the window is never hidden there. Closing quits when no tool the launcher
@@ -75,12 +82,22 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         if cfg!(target_os = "macos") {
             api.prevent_close();
-            let _ = window.hide();
+            if window.is_fullscreen().unwrap_or(false) {
+                // Hiding a full-screen window leaves its Space behind, black.
+                // Leave full screen first; the window hides once that ends
+                // (hide_after_full_screen).
+                HIDE_AFTER_FULL_SCREEN.store(true, Ordering::SeqCst);
+                let _ = window.set_fullscreen(false);
+            } else {
+                let _ = window.hide();
+            }
             return;
         }
         let open = tools::open_tools(window.app_handle());
         if !open.is_empty() {
             api.prevent_close();
+            // A minimized window would ask out of sight.
+            show_main(window.app_handle());
             let _ = window.emit("quit-requested", open);
         }
     }
@@ -226,6 +243,38 @@ pub fn show_on_activate(app: &AppHandle) {
     let observer = unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(NSApplicationDidBecomeActiveNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    std::mem::forget(observer);
+}
+
+/// macOS: the second half of closing in full screen (on_window_event). Tao
+/// sends no event when a window has left full screen, so this listens for
+/// AppKit's own notification, then hides the window.
+#[cfg(target_os = "macos")]
+pub fn hide_after_full_screen(app: &AppHandle) {
+    use block2::RcBlock;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+    use std::ptr::NonNull;
+
+    let handle = app.clone();
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        if HIDE_AFTER_FULL_SCREEN.swap(false, Ordering::SeqCst) {
+            if let Some(w) = handle.get_webview_window(MAIN) {
+                let _ = w.hide();
+            }
+        }
+    });
+    // AppKit's NSWindowDidExitFullScreenNotification, by its value (the
+    // same as its name), so objc2-app-kit needs no NSWindow feature.
+    let name = NSString::from_str("NSWindowDidExitFullScreenNotification");
+    // Safety: as in show_on_activate; AppKit posts this on the main thread.
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&name),
             None,
             None,
             &block,

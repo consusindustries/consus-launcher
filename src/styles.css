@@ -367,8 +367,8 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 .tool[data-state="nomodels"] .go { display: none; }
 .tool[data-state="opening"] { cursor: progress; }
 .tool[data-state="opening"] .go, .tool[data-state="opening"]:hover .go { background: transparent; color: var(--fg); }
-.tool[data-state="error"] .sb { color: var(--fg); }
-.tool[data-state="error"] .sb .i { color: var(--warn); }
+.tool .sb.err { color: var(--fg); }
+.tool .sb.err .i { color: var(--warn); }
 .tool .sb.managed .i { color: var(--fg-2); }
 
 .tool-more { display: flex; gap: 4px; padding: 0 12px 6px 60px; }
@@ -470,6 +470,9 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 .portal-link { margin: 4px 0 0 -12px; height: 28px; font-size: 13px; }
 .update b { font-weight: 600; }
 .update span:nth-child(2) { line-height: 1.4; }
+/* The same notice on the sign-in and problem screens, which have no panel. */
+.update.on-stage { margin-top: 8px; padding: 12px 16px; font-size: 14px; }
+.update.on-stage:hover { background: var(--card); box-shadow: inset 0 0 0 var(--lw) var(--line); }
 #syncedAt:empty { display: none; }
 /* "New window in a folder" shows when its tool is pointed at or focused. */
 .tools li .tool-more:not(:has(.btn[data-copy-err])) { display: none; }
@@ -485,7 +488,7 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 .app[data-panel="rail"] .info-btn,
 .app[data-panel="rail"] .wait-tools,
 .app[data-panel="rail"] .empty-tools,
-.app[data-panel="rail"] .update,
+.app[data-panel="rail"] .panel .update > span,
 .app[data-panel="rail"] .version,
 .app[data-panel="rail"] #accountBtn .lbl { display: none; }
 .app[data-panel="rail"] .tools li .tool-more { display: none !important; }
@@ -498,4 +501,15 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 /* A problem stays in view as its icon; its name is in the tooltip and label. */
 .app[data-panel="rail"] .foot-alert { justify-content: center; padding: 10px 0; }
 .app[data-panel="rail"] .foot-alert .lbl { display: none; }
+/* So does an update: its dot, with the words in the tooltip. */
+.app[data-panel="rail"] .panel .update { justify-content: center; padding: 12px 0; }
+.app[data-panel="rail"] .panel .update .dot { width: 10px; height: 10px; }
+/* A failed launch or a new note marks the tool's icon. */
+.app[data-panel="rail"] .tool { position: relative; }
+.app[data-panel="rail"] .tool[data-flag]::after {
+  content: ""; position: absolute; top: 4px; right: 4px;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--ink);
+}
+.app[data-panel="rail"] .tool[data-flag="error"]::after { background: var(--warn); }
 .app[data-panel="rail"] #accountBtn { padding: 0; width: 36px; justify-content: center; }

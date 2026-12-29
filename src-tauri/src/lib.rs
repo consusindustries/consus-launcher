@@ -81,6 +81,8 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             window::show_on_activate(app.handle());
+            #[cfg(target_os = "macos")]
+            window::hide_after_full_screen(app.handle());
             // Before anything reads the settings, so the startup removal
             // below already sees the org's last document.
             if let Ok(dir) = app.path().app_config_dir() {
