@@ -56,10 +56,13 @@ const TILE: &str = "codex";
 // bundled list (ChatGPT 26.930 has no gpt-5.4), and the gateway keeps serving
 // them. From the guide's MODELS table. Name, context window, and reasoning
 // efforts come from the gateway.
-const CATALOG: [(&str, &[&str]); 5] = [
+const CATALOG: [(&str, &[&str]); 6] = [
     ("gpt-5.6-sol", &["gpt-5.6-sol"]),
     ("gpt-5.6-terra", &["gpt-5.6-terra"]),
     ("gpt-5.6-luna", &["gpt-5.6-luna"]),
+    // A Codex from before GPT-6.2 has no entry of its own for it; the guide
+    // clones it from GPT-5.6 Sol's.
+    ("gpt-6.2-sol", &["gpt-6.2-sol", "gpt-5.6-sol"]),
     ("gpt-5.4", &["gpt-5.4", "gpt-5.5"]),
     ("gpt-5.1", &["gpt-5.4", "gpt-5.5"]),
 ];
@@ -311,6 +314,23 @@ mod tests {
         both["models"].as_array_mut().unwrap().push(json!({ "slug": "gpt-5.4", "base_instructions": "5.4",
             "supported_reasoning_levels": [level("low"), level("medium"), level("high")] }));
         assert_eq!(catalog(&both, &models, &Target::default())[0]["base_instructions"], "5.4");
+    }
+
+    #[test]
+    fn gpt_6_2_sol_is_cloned_from_its_own_entry_else_from_5_6_sols() {
+        let level = |e: &str| json!({ "effort": e, "description": e });
+        let levels = json!([level("low"), level("medium"), level("high"), level("xhigh")]);
+        let models = json!([{ "id": "consus/gpt-6.2-sol:itar", "display_name": "GPT-6.2 Sol", "context_window": 922000,
+            "reasoning_efforts": ["low", "medium", "high", "xhigh"] }]);
+        let older = json!({ "models": [{ "slug": "gpt-5.6-sol", "base_instructions": "5.6", "supported_reasoning_levels": levels }] });
+        let list = catalog(&older, &models, &Target::default());
+        assert_eq!(list.len(), 1, "a Codex from before 6.2 still lists it");
+        assert_eq!((list[0]["slug"].as_str(), list[0]["base_instructions"].as_str()), (Some("gpt-6.2-sol:itar"), Some("5.6")));
+        assert_eq!((list[0]["display_name"].as_str(), list[0]["context_window"].as_u64()), (Some("GPT-6.2 Sol (ITAR)"), Some(922_000)));
+
+        let mut newer = older.clone();
+        newer["models"].as_array_mut().unwrap().push(json!({ "slug": "gpt-6.2-sol", "base_instructions": "6.2", "supported_reasoning_levels": levels }));
+        assert_eq!(catalog(&newer, &models, &Target::default())[0]["base_instructions"], "6.2");
     }
 
     #[test]
