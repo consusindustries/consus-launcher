@@ -49,7 +49,7 @@ const MCP_SERVERS: &str = "mcp_servers";
 
 // Only these GPT models are served over the Responses API the app speaks,
 // in preference order. The models endpoint does not expose this.
-pub(crate) const RESPONSES_MODELS: [&str; 5] = ["gpt-5.6-terra", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.4", "gpt-5.1"];
+pub(crate) const RESPONSES_MODELS: [&str; 6] = ["gpt-5.6-terra", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-6.2-sol", "gpt-5.4", "gpt-5.1"];
 
 // The guide's config, minus the inline key, kept verbatim in the policy
 // document (policy/launcher-policy.json) with its provenance.
@@ -915,6 +915,18 @@ followUpQueueMode = "steer"
         assert_eq!(start_model(&m, &with(&["gpt-5.6-sol", "gpt-5.6-terra"], Some("gpt-5.6-terra"))).as_deref(), Some("gpt-5.6-terra:itar"));
         assert_eq!(start_model(&m, &with(&["gpt-4.1"], Some("gpt-4.1"))).as_deref(), Some("gpt-5.6-terra:itar"), "not a Responses model");
         assert_eq!(select_model(&m, &with(&["gpt-5.6-sol"], None)).as_deref(), Some("gpt-5.6-terra:itar"), "Pi's and Factory's fallback never reads it");
+    }
+
+    #[test]
+    fn gpt_6_2_sol_is_a_responses_model() {
+        let only = json!([{ "id": "consus/gpt-6.2-sol:itar" }, { "id": "consus/gpt-4.1:itar" }]);
+        assert_eq!(select_model(&only, &Target::default()).as_deref(), Some("gpt-6.2-sol:itar"));
+        assert_eq!(no_models(&only, &Target::default()), None);
+        // Beside the GPT-5.6 models it changes no one's start model unless the org's order says so.
+        let m = json!([{ "id": "consus/gpt-6.2-sol:itar" }, { "id": "consus/gpt-5.6-luna:itar" }]);
+        assert_eq!(start_model(&m, &Target::default()).as_deref(), Some("gpt-5.6-luna:itar"));
+        let t = Target { models: Some(models::order(&["gpt-6.2-sol", "gpt-5.6-luna"], None)), ..Target::default() };
+        assert_eq!(start_model(&m, &t).as_deref(), Some("gpt-6.2-sol:itar"));
     }
 
     #[test]
