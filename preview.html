@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Design preview only (src/preview.ts): the launcher's page with canned
+     data, for a browser. Not part of the app: the build uses index.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Consus Launcher (preview)</title>
+<link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+<script type="module">
+  const html = await (await fetch("/index.html")).text();
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  document.body.innerHTML = doc.body.innerHTML;
+  await import("/src/preview.ts");
+</script>
+</body>
+</html>

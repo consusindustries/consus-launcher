@@ -1,37 +1,50 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
 
 const PORTAL_URL = "https://portal.consus.io";
+
+// macOS draws its own window buttons over the bar; Windows has its own
+// title bar. A preview page may set the platform before this runs.
+const PLATFORM: "mac" | "windows" =
+  (document.documentElement.dataset.platform as "mac" | "windows" | undefined) ??
+  (navigator.userAgent.includes("Windows") ? "windows" : "mac");
+document.documentElement.dataset.platform = PLATFORM;
+
 // Tools the launcher detects, configures, and launches.
 type Tool = "desktop" | "chatgpt" | "code" | "codex" | "pi" | "opencode" | "cline" | "factory" | "vscode";
 const TOOLS: Tool[] = ["desktop", "chatgpt", "code", "codex", "pi", "opencode", "cline", "factory", "vscode"];
-const DOWNLOAD: Record<Tool, string> = {
-  desktop: "https://claude.ai/download",
-  chatgpt: "https://openai.com/chatgpt/download/",
-  code: "https://claude.com/claude-code",
-  codex: "https://developers.openai.com/codex",
-  pi: "https://pi.dev",
-  opencode: "https://opencode.ai",
-  cline: "https://cline.bot/cli",
-  factory: "https://factory.ai",
-  vscode: "https://code.visualstudio.com/download",
+
+const META: Record<Tool, { name: string; glyph: string; desc: string; site: string; url: string }> = {
+  desktop: { name: "Claude Desktop", glyph: "C", desc: "Chat, docs, analysis", site: "claude.ai/download", url: "https://claude.ai/download" },
+  chatgpt: { name: "ChatGPT", glyph: "G", desc: "Chat, docs, analysis", site: "openai.com", url: "https://openai.com/chatgpt/download/" },
+  code: { name: "Claude Code", glyph: ">_", desc: "Terminal agent", site: "claude.com/claude-code", url: "https://claude.com/claude-code" },
+  codex: { name: "Codex", glyph: ">_", desc: "Terminal agent", site: "developers.openai.com/codex", url: "https://developers.openai.com/codex" },
+  pi: { name: "Pi", glyph: "π", desc: "Terminal agent", site: "pi.dev", url: "https://pi.dev" },
+  opencode: { name: "OpenCode", glyph: "O", desc: "Terminal agent", site: "opencode.ai", url: "https://opencode.ai" },
+  cline: { name: "Cline", glyph: "C", desc: "Terminal agent", site: "cline.bot", url: "https://cline.bot/cli" },
+  factory: { name: "Factory", glyph: "F", desc: "Terminal agent", site: "factory.ai", url: "https://factory.ai" },
+  vscode: { name: "VS Code", glyph: "VS", desc: "Its own VS Code. Do not sign in to GitHub there.", site: "code.visualstudio.com", url: "https://code.visualstudio.com/download" },
 };
-const NOT_INSTALLED: Record<Tool, string> = {
-  desktop: "Not installed · get it from claude.ai/download",
-  chatgpt: "Not installed · get it from openai.com",
-  code: "Not installed · get it from claude.com/claude-code",
-  codex: "Not installed · get it from developers.openai.com/codex",
-  pi: "Not installed · get it from pi.dev",
-  opencode: "Not installed · get it from opencode.ai",
-  cline: "Not installed · get it from cline.bot",
-  factory: "Not installed · get it from factory.ai",
-  vscode: "Not installed · get it from code.visualstudio.com",
+// What the launcher sets up for each tool, from the README: where it opens,
+// where its settings go, whether the person's own setup is touched, and
+// what is turned off. "~/" reads as the user folder on Windows.
+const DETAILS: Record<Tool, { opens: string; writes: string; yours: string; off: string; outside?: string }> = {
+  desktop: { opens: "The Claude app, in gateway mode", writes: "Claude's gateway settings", yours: "Your Claude.ai account is not used. In dual mode a separate Consus copy opens and your own app is left exactly as it is.", off: "Claude.ai sign-in, web search, crash reports, analytics, auto-update" },
+  chatgpt: { opens: "The ChatGPT app, in Codex mode", writes: "~/.codex/config.toml, merged key by key", yours: "Your own codex reads the same file until you sign out. In dual mode a separate Consus copy opens and your own app is left exactly as it is.", off: "Web search, analytics, feedback upload" },
+  code: { opens: "Terminal, in an empty Consus folder", writes: "Its own profile, ~/.claude-consus-gateway", yours: "Your ~/.claude is never touched.", off: "Claude.ai sign-in, web search, analytics, error reports, update checks", outside: "The claude command you run yourself is not set up. Use this tile, or consus claude in any terminal." },
+  codex: { opens: "Terminal, in an empty Consus folder", writes: "Its own profile, ~/.codex-consus-gateway", yours: "Your ~/.codex is not used.", off: "Web search, analytics, feedback, update check", outside: "The codex command you run yourself is not set up. Use this tile, or consus codex in any terminal." },
+  pi: { opens: "Terminal, in an empty Consus folder", writes: "Its own profile, ~/.pi-consus-gateway", yours: "Your ~/.pi is never touched.", off: "Install telemetry, update check", outside: "The pi command you run yourself is not set up. Open Pi from this tile." },
+  opencode: { opens: "Terminal, in an empty Consus folder", writes: "Its own folder, ~/.opencode-consus-gateway", yours: "Your own OpenCode settings are read beneath the launcher's, never written.", off: "Web search, session sharing, update check, free models", outside: "The opencode command you run yourself is not set up. Open OpenCode from this tile." },
+  cline: { opens: "Terminal, in an empty Consus folder", writes: "Its own folder, ~/.cline-consus-gateway", yours: "Your ~/.cline is never touched.", off: "Telemetry, auto-update, feature flags", outside: "The cline command you run yourself is not set up. Open Cline from this tile." },
+  factory: { opens: "Terminal, in an empty Consus folder", writes: "Its own home, ~/.factory-consus-gateway", yours: "Your ~/.factory is never touched. Factory asks you to sign in to Factory once.", off: "Web search, telemetry, cloud sync, auto-update", outside: "The droid command you run yourself is not set up. Open Factory from this tile." },
+  vscode: { opens: "A separate VS Code window", writes: "Its own instance, ~/.vscode-consus-gateway", yours: "Your own VS Code, its settings and extensions are never touched.", off: "Telemetry, feedback, updates" },
 };
+const home = (p: string) => (PLATFORM === "windows" ? p.replace(/~\//g, "%USERPROFILE%\\").replace(/\//g, "\\") : p);
+
 const isTool = (k: string): k is Tool => (TOOLS as string[]).includes(k);
-// Tools the launcher has running right now; more than one can be up.
-const running = new Set<Tool>();
 
 interface ConnectResult {
   models: unknown;
@@ -72,15 +85,15 @@ let signinMeta: SigninMeta | null = null;
 // The sign-in attempt in progress, if any; a new attempt or Cancel retires
 // the old one, whose loop then stops at its next turn.
 let signinAttempt = 0;
+// The approval page of the attempt in progress, to open it again.
+let signinUrl: string | null = null;
 // How long one attempt waits for the approval, as the helper script does.
 const SIGNIN_BUDGET_MS = 10 * 60 * 1000;
 
-interface KeyStore {
-  def: KeyInfo | null;
-}
-
-let cur: Tool | null = null;
-let K: KeyStore = { def: null };
+let K: { def: KeyInfo | null } = { def: null };
+let version = "";
+// The last problem shown, for "Copy diagnostics". Never holds the key.
+let lastProblem = "";
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -88,10 +101,12 @@ function $<T extends HTMLElement = HTMLElement>(id: string): T {
   return el as T;
 }
 
+function svg(name: string): string {
+  return `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+}
+
 function esc(x: string): string {
-  return String(x).replace(/[&<>"]/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c,
-  );
+  return String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
 }
 
 function mask(k: string): string {
@@ -105,7 +120,67 @@ function validate(k: string): string | null {
   return null;
 }
 
-const REVOKED_MESSAGE = "This key was revoked. Sign in again.";
+// ---------- Views ----------
+
+type View = "loading" | "signin" | "problem" | "home" | "account" | "tool";
+
+function setView(v: View): void {
+  $("app").dataset.view = v;
+  syncBar();
+}
+
+function view(): View {
+  return $("app").dataset.view as View;
+}
+
+// Keeps the tray in step with the screen.
+function syncBar(): void {
+  // The panel shows who and how; the bar only names the app.
+  syncTray();
+}
+
+let toastTimer = 0;
+function toast(message: string): void {
+  const t = $("toast");
+  t.textContent = message;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (t.hidden = true), 3200);
+}
+
+// ---------- Errors people can read ----------
+
+// Shown in place: the first sentence, short. The whole text is kept for
+// "Copy details".
+function shortError(err: unknown): string {
+  const full = typeof err === "string" ? err : err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
+  if (full.length <= 140) return full;
+  const first = full.split(/(?<=\.)\s/)[0] ?? full;
+  return first.length > 140 ? first.slice(0, 137) + "…" : first;
+}
+
+function diagnostics(): string {
+  return [
+    `Consus Launcher ${version || "(version unknown)"}`,
+    `Platform: ${PLATFORM} (${navigator.userAgent})`,
+    `Time: ${new Date().toISOString()}`,
+    `Screen: ${view()}`,
+    `Signed in: ${K.def ? "yes" : "no"}${signinMeta?.source ? ` (${signinMeta.source})` : ""}`,
+    `Settings: ${settingsHeader ?? "none"}${settingsError ? `; error: ${settingsError}` : ""}`,
+    `Problem: ${lastProblem || "none"}`,
+  ].join("\n");
+}
+
+async function copyDiagnostics(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(diagnostics());
+    toast("Diagnostics copied. They hold no key.");
+  } catch {
+    toast("Could not copy. Select the text on screen instead.");
+  }
+}
+
+const REVOKED_MESSAGE = "Your session ended: this computer's key was revoked or has expired. Sign in again.";
 
 // Portal commands reject with a ConnectError object; keychain commands reject with a string.
 function connectErrorMessage(err: unknown): string {
@@ -124,6 +199,7 @@ let currentModels: unknown = null;
 // launcher cannot use: the launcher then shows why instead of configuring
 // anything.
 let settingsError: string | null = null;
+let settingsHeader: string | null = null;
 
 type Source = "mdm" | "portal" | "local" | "default";
 type Field = "endpoint" | "level" | "tools" | "org_name" | "web_access" | "connectors" | "models";
@@ -141,6 +217,8 @@ interface SettingsView {
     web_access: boolean;
     // Connector names ("Slack").
     connectors: string[];
+    // The same, for each tool the launcher adds them to, by tool key.
+    tool_connectors: Partial<Record<Tool, string[]>>;
     // The org's model order (base ids) and start model; null is each tool's own.
     models: { list: string[]; default: string | null } | null;
   } | null;
@@ -154,8 +232,22 @@ const SOURCE_LABEL: Record<Source, string> = {
   default: "Default",
 };
 
-function toolName(key: string): string {
-  return isTool(key) ? (toolTile(key).querySelector(".nm")?.textContent ?? key) : key;
+// The org settings name tools as the README does ("claude-desktop").
+const SETTING_ID: Record<string, Tool> = {
+  "claude-desktop": "desktop",
+  "chatgpt-desktop": "chatgpt",
+  "claude-code": "code",
+  "codex-cli": "codex",
+  pi: "pi",
+  opencode: "opencode",
+  cline: "cline",
+  factory: "factory",
+  vscode: "vscode",
+};
+
+function toolName(id: string): string {
+  const k = SETTING_ID[id] ?? id;
+  return isTool(k) ? META[k].name : id;
 }
 
 // "claude-sonnet-5-5 (start), claude-opus-5-5", or each tool's own order.
@@ -164,13 +256,30 @@ function modelOrder(m: { list: string[]; default: string | null } | null): strin
   return m.list.map((id) => (id === m.default ? id + " (start)" : id)).join(", ");
 }
 
-// The Keys tab's Settings block: each value and where it came from.
+// Compliance levels in plain words: what each lets the tools use.
+function levelWords(level: string): string {
+  const words: Record<string, string> = {
+    itar: "ITAR: models cleared for export-controlled data",
+    "fedramp-low": "FedRAMP Low",
+    "fedramp-moderate": "FedRAMP Moderate",
+    "fedramp-high": "FedRAMP High: models cleared for CUI",
+    il2: "DoD IL2",
+    il4: "DoD IL4",
+    il5: "DoD IL5",
+  };
+  const [base, extra] = level.split("+");
+  const w = words[base] ?? level;
+  return extra === "itar" ? `${w}, and ITAR` : w;
+}
+
+// The Account view's Settings: each value and where it came from. What the
+// organization set is shown locked, not hidden.
 function renderSettings(s: SettingsView): void {
   const v = s.values;
   const rows: [Field, string, string][] = v
     ? [
         ["tools", "Tools", v.tools ? v.tools.map(toolName).join(", ") || "None" : "All but OpenCode, Cline, Factory and VS Code"],
-        ["level", "Compliance", v.level],
+        ["level", "Compliance", levelWords(v.level)],
         ["web_access", "Web access", v.web_access ? "On" : "Off"],
         ["connectors", "Connectors", v.connectors.join(", ") || "None"],
         ["models", "Model order", modelOrder(v.models)],
@@ -178,28 +287,38 @@ function renderSettings(s: SettingsView): void {
         ["org_name", "Organization", s.org_name ?? "Not set"],
       ]
     : [];
-  $("settingsRow").innerHTML = rows
-    .map(([f, name, value]) => '<div class="m">' + esc(name) + ": " + esc(value) + " · " + SOURCE_LABEL[s.sources[f]] + "</div>")
+  $("settingsRows").innerHTML = rows
+    .map(([f, name, value]) => {
+      const src = s.sources[f];
+      const locked = src === "mdm" || src === "portal";
+      const how = locked
+        ? `<span class="src locked">${svg("lock")}Managed by your organization · ${SOURCE_LABEL[src]}</span>`
+        : `<span class="src">${SOURCE_LABEL[src]}</span>`;
+      // Connectors and the model order are only ever set in the portal.
+      const portal = f === "connectors" || f === "models" ? `<button class="btn is-ghost sm portal-link" data-portal>Managed in the portal ${svg("out")}</button>` : "";
+      const mono = f === "endpoint" || f === "models" ? ' class="mono selectable"' : ' class="selectable"';
+      return `<div><dt>${esc(name)}</dt><dd><span${mono}>${esc(value)}</span>${how}${portal}</dd></div>`;
+    })
     .join("");
-  $("settingsRow").style.display = rows.length ? "" : "none";
+  $("settingsRows").hidden = rows.length === 0;
   const updated = s.portal_updated_at ? new Date(s.portal_updated_at) : null;
   $("settingsNote").textContent =
     updated && !isNaN(updated.getTime()) ? "The Consus portal's settings were last changed " + updated.toLocaleString() + "." : "";
 }
 
+let settingsNow: SettingsView | null = null;
+
 async function loadSettings(): Promise<void> {
   const s = await invoke<SettingsView>("get_settings");
+  settingsNow = s;
   $("orgName").textContent = s.org_name ?? "Consus";
+  settingsHeader = s.header;
   $("settingsFrom").textContent = s.header ?? "";
   settingsError = s.error;
-  if (settingsError) {
-    $("empty").querySelector("b")!.textContent = "Launcher settings need attention.";
-    $("empty").querySelector("span")!.textContent = settingsError;
-  } else if (K.def) {
-    // Settings can change while the launcher runs: a fixed error clears.
-    showPickATool();
-  }
+  if (settingsError) lastProblem = settingsError;
+  renderHomeProblem();
   renderSettings(s);
+  syncBar();
 }
 
 // When the org's settings in the Consus portal were last asked for.
@@ -207,15 +326,27 @@ let lastSync = 0;
 
 // Asks the gateway for the org's settings from the portal, with the key in
 // use; at most once a minute unless `now`. When they changed, the header,
-// the Keys tab, and the tiles follow.
-async function syncPolicy(now: boolean): Promise<void> {
+// the Account view, and the tiles follow.
+// Resolves false when the read failed: the saved settings stay in use, and
+// "Last synced" keeps the time of the last read that worked.
+let lastAsked = 0;
+async function syncPolicy(now: boolean): Promise<boolean> {
   const key = K.def?.key;
-  if (!key || (!now && Date.now() - lastSync < 60_000)) return;
+  if (!key) return false;
+  if (!now && Date.now() - lastAsked < 60_000) return true;
+  lastAsked = Date.now();
+  const changed = await invoke<boolean>("sync_device_policy", { key }).catch(() => null);
+  if (changed === null) return false;
   lastSync = Date.now();
-  const changed = await invoke<boolean>("sync_device_policy", { key }).catch(() => false);
-  if (!changed || K.def?.key !== key) return;
+  showSynced();
+  if (!changed || K.def?.key !== key) return true;
   await loadSettings().catch(() => undefined);
   await refreshTools();
+  return true;
+}
+
+function showSynced(): void {
+  $("syncedAt").textContent = lastSync ? "Last synced " + new Date(lastSync).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
 }
 
 function applyConnectResult(rawKey: string, result: ConnectResult): KeyInfo {
@@ -244,75 +375,141 @@ async function validateWithPatience(key: string): Promise<ConnectResult> {
   }
 }
 
-// What the empty glass says once connected.
-function showPickATool(): void {
-  $("empty").querySelector("b")!.textContent = "Pick a tool.";
-  $("empty").querySelector("span")!.textContent = "It opens here, set up for Consus.";
-}
-
-function signedInNote(): string {
-  return K.def
-    ? "Signed in as " + K.def.user + ". Every tool here uses Consus. Anything not installed links to the vendor; Consus never installs software."
-    : "";
+// The settings problem, on the home view, in place of "pick a tool".
+function renderHomeProblem(): void {
+  $("homeProblem").hidden = !settingsError;
+  $("keysHint").classList.toggle("muted", !!settingsError);
+  if (K.def) {
+    $("conn").classList.toggle("off", !!settingsError);
+    $("connT").textContent = settingsError ? "Connected, settings need attention" : "Connected";
+  }
+  $("homeProblemT").textContent = settingsError ?? "";
+  $("homeTitle").textContent = settingsError ? "Settings need attention" : "Pick a tool";
+  $("homeSub").textContent = settingsError
+    ? "The launcher sets nothing up until your organization's settings can be used."
+    : PLATFORM === "mac"
+      ? "It opens here, already set up for Consus."
+      : "It opens already set up for Consus.";
 }
 
 function setConnected(on: boolean): void {
-  $("connect").style.display = on ? "none" : "block";
-  $("main").style.display = on ? "flex" : "none";
-  $("status").classList.toggle("off", !on);
-  $("statusT").textContent = on ? "CONNECTED" : "NOT CONNECTED";
+  $("conn").classList.toggle("off", !on);
+  $("connT").textContent = on ? "Connected" : "Not connected";
   if (on && K.def) {
-    showPickATool();
-    $("whoNote").textContent = signedInNote();
+    $("whoLine").textContent = "Signed in as " + K.def.user;
     renderKeys();
+    renderHomeProblem();
+    setView("home");
     void Promise.allSettled([refreshTools(), syncPolicy(true)]).then(showConnectorNotices).then(refreshCommandNote);
   } else {
+    $("whoLine").textContent = "";
     $("commandNote").hidden = true;
     notices.clear();
+    errors.clear();
     ($("keyIn") as HTMLInputElement).value = "";
     $("keyErr").textContent = "";
-    (["c1", "c2", "c3"] as const).forEach((c) => ($(c).className = "cn"));
-    $("c1").textContent = "1";
-    $("c2").textContent = "2";
-    $("c3").textContent = "3";
+    document.querySelectorAll("#pasteAlt .steps li").forEach((li) => li.classList.remove("done"));
+    setView("signin");
   }
+  syncBar();
 }
 
 function renderKeys(): void {
   if (!K.def) return;
   const m = signinMeta;
-  const how =
-    m?.source === "signin" ? "signed in" :
-    m?.source === "helper" ? "signed in (credential helper)" :
-    "pasted";
-  const expiry = m?.expires ? " · expires " + esc(m.expires) : "";
-  $("defRow").innerHTML =
-    '<div class="t"><span>' + esc(K.def.mask) + "</span></div>" +
-    '<div class="m">' + esc(K.def.user) + " · " + K.def.models + " models · " + how + expiry + "</div>" +
-    '<div class="acts"><button class="mini" data-change="def">REPLACE</button></div><div id="edit-def"></div>';
-  $("keyNote").textContent =
-    m?.source === "signin" || m?.source === "helper"
-      ? "Every tool uses this key. It lives in your system keychain, is yours alone, and expires on its own. Sign out revokes it."
-      : "Every tool uses this key. It lives in your system keychain. A pasted key can only be revoked in the portal.";
+  const how = m?.source === "signin" ? "Signed in with Consus" : m?.source === "helper" ? "Signed in (credential helper)" : "Pasted key";
+  const rows: [string, string, boolean][] = [
+    ["Person", K.def.user, false],
+    ["Key", K.def.mask, true],
+    ["How", how, false],
+    ["Models", String(K.def.models), false],
+  ];
+  if (m?.expires) rows.push(["Expires", m.expires, false]);
+  $("whoRows").innerHTML = rows
+    .map(([k, v, mono]) => `<span class="k">${esc(k)}</span><span class="v${mono ? " mono" : ""} selectable">${esc(v)}</span>`)
+    .join("");
+  const signedIn = m?.source === "signin" || m?.source === "helper";
+  $("keyNote").textContent = signedIn
+    ? "Every tool uses this key. It lives in your system keychain, is yours alone, and expires on its own."
+    : "Every tool uses this key. It lives in your system keychain. A pasted key can only be revoked in the portal.";
+  $("signOutNote").textContent = signedIn
+    ? "Revokes this computer's key in Consus, so it stops working in every tool, and removes the launcher's settings from each tool. Your history stays."
+    : "Removes the key from this computer and the launcher's settings from each tool. Your history stays. A pasted key keeps working until you revoke it in the portal.";
 }
 
-function editor(slot: string): void {
-  const box = $("edit-" + slot);
-  if (box.innerHTML) {
-    box.innerHTML = "";
-    return;
-  }
-  box.innerHTML =
-    '<input class="keyin" type="password" placeholder="Paste a key from portal.consus.io" id="in-' + slot + '" aria-label="New key">' +
-    '<div style="display:flex;gap:6px;margin-top:8px">' +
-    '<button class="mini" data-save="' + slot + '" style="border-color:var(--orange);color:#F3EBD6">SAVE</button>' +
-    '<button class="mini" data-cancel="' + slot + '">CANCEL</button>' +
-    '<button class="mini" data-portal="1">OPEN PORTAL ↗</button></div>' +
-    '<div class="err" id="err-' + slot + '" role="alert"></div>';
-  $("in-" + slot).focus();
+// ---------- Confirmations ----------
+
+interface Ask {
+  title: string;
+  text: string;
+  list?: string[];
+  note?: string;
+  ok: string;
+  danger?: boolean;
+  alt?: string;
+}
+
+let confirmSeq = 0;
+let confirmSettle: ((v: "ok" | "alt" | "cancel") => void) | null = null;
+
+// Resolves "ok", "alt", or "cancel" (Escape included).
+function confirmWith(a: Ask): Promise<"ok" | "alt" | "cancel"> {
+  const dlg = $<HTMLDialogElement>("confirmDlg");
+  $("confirmTitle").textContent = a.title;
+  $("confirmText").textContent = a.text;
+  $("confirmList").innerHTML = (a.list ?? []).map((x) => `<li>${esc(x)}</li>`).join("");
+  $("confirmNote").textContent = a.note ?? "";
+  const ok = $<HTMLButtonElement>("confirmOk");
+  ok.textContent = a.ok;
+  ok.className = a.danger ? "btn is-danger" : "btn";
+  $("confirmAlt").hidden = !a.alt;
+  $("confirmAlt").textContent = a.alt ?? "";
+  // A question asked while another is open replaces it: the earlier one
+  // answers "cancel" now. Its close event arrives later, after this one is
+  // showing, so the answer is tied to the question, not to the next event.
+  const mine = ++confirmSeq;
+  confirmSettle?.("cancel");
+  if (dlg.open) dlg.close("cancel");
+  dlg.returnValue = "cancel";
+  dlg.showModal();
+  $("confirmCancel").focus();
+  return new Promise((resolve) => {
+    confirmSettle = resolve;
+    const onClose = (): void => {
+      // Replaced by a later question: that one owns the dialog now.
+      if (mine !== confirmSeq) return dlg.removeEventListener("close", onClose);
+      // The close of the question this one replaced, arriving late.
+      if (dlg.open) return;
+      dlg.removeEventListener("close", onClose);
+      confirmSettle = null;
+      resolve((dlg.returnValue as "ok" | "alt") || "cancel");
+    };
+    dlg.addEventListener("close", onClose);
+  });
+}
+
+async function confirmSignOut(): Promise<void> {
+  const signedIn = signinMeta?.source === "signin" || signinMeta?.source === "helper";
+  const openApps = TOOLS.filter((t) => running.has(t)).map((t) => META[t].name);
+  const choice = await confirmWith({
+    title: "Sign out of Consus?",
+    text: signedIn
+      ? "This revokes this computer's key in Consus, so it stops working in every tool. The launcher's settings are removed from each tool; your history stays."
+      : "The key is removed from this computer and the launcher's settings from each tool; your history stays. A pasted key keeps working until you revoke it in the portal.",
+    list: openApps,
+    note: openApps.length
+      ? "Claude and ChatGPT close first if they are open with the launcher's settings. Terminal sessions stay open but stop working once the key is revoked."
+      : "",
+    ok: "Sign out",
+    danger: true,
+  });
+  if (choice === "ok") await resetAll();
 }
 
 async function resetAll(): Promise<void> {
+  const btn = $<HTMLButtonElement>("signOut");
+  btn.disabled = true;
+  btn.textContent = "Signing out…";
   // Revokes the key and forgets it (keychain, record, an adopted helper copy).
   const r = await invoke<{ revoked: boolean; message: string }>("revoke_key").catch((err) => ({
     revoked: false,
@@ -330,17 +527,23 @@ async function resetAll(): Promise<void> {
   K = { def: null };
   // Sign out also dropped the org's settings from the portal.
   await loadSettings().catch(() => undefined);
-  $("signinErr").textContent = r.message + removal;
-  cur = null;
-  $("empty").style.display = "";
+  running.clear();
+  opening.clear();
   $("vscodeSteps").hidden = true;
-  document.querySelectorAll<HTMLElement>(".tool").forEach((x) => {
-    x.classList.remove("on");
-    x.querySelector(".go")!.textContent = "OPEN";
-  });
-  $("empty").querySelector("b")!.textContent = "Sign in, then pick a tool.";
-  $("empty").querySelector("span")!.textContent = "One time, with your company account.";
+  btn.disabled = false;
+  btn.textContent = "Sign out of Consus";
   setConnected(false);
+  showSigninNotice(r.message + removal, r.revoked ? "info" : "warn");
+}
+
+// ---------- Sign in ----------
+
+function showSigninNotice(message: string, tone: "warn" | "info" = "warn"): void {
+  const n = $("signinNotice");
+  n.className = "notice " + tone;
+  n.querySelector("use")!.setAttribute("href", tone === "info" ? "#i-check" : "#i-alert");
+  $("signinNoticeT").textContent = message;
+  n.hidden = !message;
 }
 
 function signinErrorMessage(err: unknown): string {
@@ -352,26 +555,34 @@ function signinErrorMessage(err: unknown): string {
   return String(err);
 }
 
+function signinState(s: "idle" | "waiting" | "error", message = ""): void {
+  $("signinIdle").hidden = s !== "idle";
+  $("signinWait").hidden = s !== "waiting";
+  $("signinErr").hidden = s !== "error";
+  $("signinErrT").textContent = message;
+  if (s === "error") lastProblem = message;
+}
+
 // Sign in through the portal: open the approval page, then ask (at the pace
 // the portal allows) whether it was approved, until it was, failed, was
 // cancelled, or ten minutes passed.
 async function signIn(): Promise<void> {
   const attempt = ++signinAttempt;
   const mine = () => signinAttempt === attempt;
-  const btn = $<HTMLButtonElement>("signinBtn");
-  btn.disabled = true;
-  $("signinErr").textContent = "";
-  $("signinWait").querySelector("span")!.textContent = "Waiting for you to approve in the browser\u2026";
-  $("signinWait").style.display = "";
+  showSigninNotice("");
+  signinState("waiting");
+  $("signinWaitT").textContent = "Waiting for you to approve in the browser";
+  $("signinWaitD").textContent = "A Consus page opened in your browser. Approve there, then come back.";
+  $("signinReopen").hidden = false;
   const deadline = Date.now() + SIGNIN_BUDGET_MS;
   try {
-    const url = await invoke<string>("start_signin");
-    await openUrl(url);
+    signinUrl = await invoke<string>("start_signin");
+    await openUrl(signinUrl);
     for (;;) {
       if (!mine()) return;
       if (Date.now() > deadline) {
         void invoke("cancel_signin");
-        $("signinErr").textContent = "No approval arrived in ten minutes. Start again when you are ready.";
+        signinState("error", "No approval arrived in ten minutes. Start again when you are ready.");
         return;
       }
       const p = await invoke<{ meta: SigninMeta | null; retry_ms: number }>("poll_signin");
@@ -379,7 +590,9 @@ async function signIn(): Promise<void> {
       if (p.meta) {
         signinMeta = p.meta;
         // The key is issued; the gateway takes a few seconds to accept it.
-        $("signinWait").querySelector("span")!.textContent = "Approved. Preparing your key, about 15 seconds\u2026";
+        $("signinWaitT").textContent = "Approved. Preparing your key";
+        $("signinWaitD").textContent = "This takes about 15 seconds.";
+        $("signinReopen").hidden = true;
         break;
       }
       await new Promise((r) => setTimeout(r, Math.max(1000, p.retry_ms)));
@@ -388,137 +601,135 @@ async function signIn(): Promise<void> {
     const key = (await invoke<string | null>("keychain_get_key")) ?? "";
     const result = await validateWithPatience(key);
     K.def = applyConnectResult(key, result);
+    signinState("idle");
     setConnected(true);
   } catch (err) {
-    if (mine()) $("signinErr").textContent = signinErrorMessage(err) || connectErrorMessage(err);
-  } finally {
-    if (mine()) {
-      btn.disabled = false;
-      $("signinWait").style.display = "none";
-    }
+    if (mine()) signinState("error", signinErrorMessage(err) || connectErrorMessage(err));
   }
 }
 
 function cancelSignIn(): void {
   signinAttempt++;
+  signinUrl = null;
   void invoke("cancel_signin");
-  $("signinWait").style.display = "none";
-  $<HTMLButtonElement>("signinBtn").disabled = false;
+  signinState("idle");
 }
 
-function wireWindowControls(): void {
-  const win = getCurrentWindow();
-  document.querySelectorAll<HTMLElement>(".chrome .lights i[data-action]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const action = btn.dataset.action;
-      if (action === "close") void win.close();
-      else if (action === "minimize") void win.minimize();
-      else if (action === "maximize") void win.toggleMaximize();
-    });
-  });
-  $("chrome").addEventListener("dblclick", (e) => {
-    if ((e.target as HTMLElement).closest(".lights")) return;
-    void win.toggleMaximize();
-  });
-}
-
-function wireConnect(): void {
+function wireSignin(): void {
   $("signinBtn").addEventListener("click", () => void signIn());
+  $("signinRetry").addEventListener("click", () => void signIn());
   $("signinCancel").addEventListener("click", cancelSignIn);
+  $("signinReopen").addEventListener("click", () => {
+    if (signinUrl) void openUrl(signinUrl);
+  });
   $("openPortal").addEventListener("click", () => {
     void openUrl(PORTAL_URL);
-    $("c1").className = "cn done";
-    $("c1").textContent = "✓";
-    $("c2").className = "cn done";
-    $("c2").textContent = "✓";
+    const steps = document.querySelectorAll("#pasteAlt .steps li");
+    steps[0]?.classList.add("done");
     ($("keyIn") as HTMLInputElement).focus();
   });
-  $("keyIn").addEventListener("input", () => {
-    $("keyErr").textContent = "";
+  $("keyIn").addEventListener("input", () => ($("keyErr").textContent = ""));
+  $("connectBtn").addEventListener("click", () => void connectPasted());
+  $("keyIn").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void connectPasted();
   });
-  $("connectBtn").addEventListener("click", () => {
-    const v = ($("keyIn") as HTMLInputElement).value;
-    const e = validate(v);
-    if (e) {
-      $("keyErr").textContent = e;
+}
+
+async function connectPasted(): Promise<void> {
+  const v = ($("keyIn") as HTMLInputElement).value;
+  const e = validate(v);
+  if (e) {
+    $("keyErr").textContent = e;
+    return;
+  }
+  const rawKey = v.trim();
+  const btn = $<HTMLButtonElement>("connectBtn");
+  btn.textContent = "Checking…";
+  btn.disabled = true;
+  userConnected = true;
+  try {
+    const result = await invoke<ConnectResult>("validate_key", { key: rawKey });
+    signinMeta = await invoke<SigninMeta>("store_pasted_key", { key: rawKey, owner: result.email });
+    K.def = applyConnectResult(rawKey, result);
+    setConnected(true);
+  } catch (err) {
+    $("keyErr").textContent = connectErrorMessage(err);
+    lastProblem = $("keyErr").textContent ?? "";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Connect";
+  }
+}
+
+// ---------- Account ----------
+
+function wireAccount(): void {
+  $("accountBtn").addEventListener("click", () => setView(view() === "account" ? "home" : "account"));
+  // The tool list collapses to a rail of icons; the choice is remembered on this device.
+  const setPanel = (rail: boolean): void => {
+    const app = $("app");
+    if (rail) app.dataset.panel = "rail";
+    else delete app.dataset.panel;
+    const t = $("panelToggle");
+    const label = rail ? "Expand the tool list" : "Collapse the tool list";
+    t.setAttribute("aria-expanded", String(!rail));
+    t.setAttribute("aria-label", label);
+    t.title = label;
+    try { localStorage.setItem("consus.panel", rail ? "rail" : "full"); } catch { /* storage unavailable: not remembered */ }
+  };
+  let railSaved = false;
+  try { railSaved = localStorage.getItem("consus.panel") === "rail"; } catch { /* default to the full panel */ }
+  setPanel(railSaved);
+  $("panelToggle").addEventListener("click", () => setPanel($("app").dataset.panel !== "rail"));
+  $("accountBack").addEventListener("click", () => setView("home"));
+  $("replaceKey").addEventListener("click", () => {
+    $("replaceBox").hidden = false;
+    $("keyActions").hidden = true;
+    $("replaceIn").focus();
+  });
+  const closeReplace = () => {
+    $("replaceBox").hidden = true;
+    $("keyActions").hidden = false;
+    ($("replaceIn") as HTMLInputElement).value = "";
+    $("replaceErr").textContent = "";
+  };
+  $("replaceCancel").addEventListener("click", closeReplace);
+  $("replacePortal").addEventListener("click", () => void openUrl(PORTAL_URL));
+  $("replaceIn").addEventListener("input", () => ($("replaceErr").textContent = ""));
+  const save = async () => {
+    const v = ($("replaceIn") as HTMLInputElement).value;
+    const er = validate(v);
+    if (er) {
+      $("replaceErr").textContent = er;
       return;
     }
     const rawKey = v.trim();
-    $("connectBtn").textContent = "CHECKING…";
-    (async () => {
-      const btn = $<HTMLButtonElement>("connectBtn");
-      btn.disabled = true;
-      userConnected = true;
-      try {
-        const result = await invoke<ConnectResult>("validate_key", { key: rawKey });
-        signinMeta = await invoke<SigninMeta>("store_pasted_key", { key: rawKey, owner: result.email });
-        K.def = applyConnectResult(rawKey, result);
-        setConnected(true);
-      } catch (err) {
-        $("keyErr").textContent = connectErrorMessage(err);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "CONNECT";
-      }
-    })();
+    const btn = $<HTMLButtonElement>("replaceSave");
+    btn.textContent = "Saving…";
+    btn.disabled = true;
+    try {
+      const result = await invoke<ConnectResult>("validate_key", { key: rawKey });
+      signinMeta = await invoke<SigninMeta>("store_pasted_key", { key: rawKey, owner: result.email });
+      K.def = applyConnectResult(rawKey, result);
+      closeReplace();
+      setConnected(true);
+      setView("account");
+      toast("Key replaced. Every tool uses the new key from its next start.");
+    } catch (err) {
+      $("replaceErr").textContent = connectErrorMessage(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save";
+    }
+  };
+  $("replaceSave").addEventListener("click", () => void save());
+  $("replaceIn").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void save();
   });
-  $("keyIn").addEventListener("keydown", (e) => {
-    if ((e as KeyboardEvent).key === "Enter") $("connectBtn").click();
-  });
+  $("signOut").addEventListener("click", () => void confirmSignOut());
 }
 
-function wireKeysTab(): void {
-  $("p-keys").addEventListener("click", (e) => {
-    const t = e.target as HTMLElement;
-    if (t.dataset.change) {
-      editor(t.dataset.change);
-      return;
-    }
-    if (t.dataset.cancel) {
-      $("edit-" + t.dataset.cancel).innerHTML = "";
-      return;
-    }
-    if (t.dataset.portal) {
-      void openUrl(PORTAL_URL);
-      return;
-    }
-    if (t.dataset.save) {
-      const slot = t.dataset.save;
-      const v = ($("in-" + slot) as HTMLInputElement).value;
-      const er = validate(v);
-      if (er) {
-        $("err-" + slot).textContent = er;
-        return;
-      }
-      const rawKey = v.trim();
-      const btn = t as HTMLButtonElement;
-      btn.textContent = "SAVING…";
-      (async () => {
-        btn.disabled = true;
-        try {
-          const result = await invoke<ConnectResult>("validate_key", { key: rawKey });
-          signinMeta = await invoke<SigninMeta>("store_pasted_key", { key: rawKey, owner: result.email });
-          K.def = applyConnectResult(rawKey, result);
-          setConnected(true);
-        } catch (err) {
-          $("err-" + slot).textContent = connectErrorMessage(err);
-          btn.disabled = false;
-          btn.textContent = "SAVE";
-        }
-      })();
-      return;
-    }
-    if (t.id === "signOut") void resetAll();
-  });
-  $("p-keys").addEventListener("input", (e) => {
-    const id = (e.target as HTMLElement).id || "";
-    if (id.indexOf("in-") === 0) $("err-" + id.slice(3)).textContent = "";
-  });
-}
-
-function toolTile(key: Tool): HTMLButtonElement {
-  return document.querySelector<HTMLButtonElement>(`.tool[data-app="${key}"]`)!;
-}
+// ---------- Tools ----------
 
 interface ToolStatus {
   allowed: boolean;
@@ -529,105 +740,144 @@ interface ToolStatus {
   no_models: string | null;
 }
 
+type TileState = "checking" | "ready" | "missing" | "nomodels" | "opening" | "running" | "error";
+
+let statuses: Record<string, ToolStatus> | null = null;
+// Tools the launcher has running right now; more than one can be up.
+const running = new Set<Tool>();
+const opening = new Set<Tool>();
+// A launch that failed: the short message on the tile, the whole for Copy.
+const errors = new Map<Tool, string>();
 // A tile's notice (a connector that could not be set, or one the org added),
 // kept through refreshes and cleared when that tool is next opened.
 const notices = new Map<Tool, string>();
+// Set after a "Get it" click: the download opened in the browser.
+const downloading = new Set<Tool>();
 // The tools the launcher sets up, at the last refresh: allowed, installed,
 // and not managed by the org's lock.
 let setUp: Tool[] = [];
+// Whether this is a Mac with the `consus` command: the Rust side says null
+// elsewhere.
+let commandShown = false;
+
+function stateOf(k: Tool): TileState {
+  const st = statuses?.[k];
+  if (!st) return "checking";
+  if (opening.has(k)) return "opening";
+  if (running.has(k)) return "running";
+  if (!st.installed) return "missing";
+  if (st.no_models) return "nomodels";
+  if (errors.has(k)) return "error";
+  return "ready";
+}
+
+// Running first, then ready, then what cannot open now.
+const RANK: Record<TileState, number> = { running: 0, opening: 0, error: 1, ready: 1, checking: 1, nomodels: 2, missing: 3 };
+
+function shownTools(): Tool[] {
+  const q = ($("filterIn") as HTMLInputElement).value.trim().toLowerCase();
+  return TOOLS.filter((k) => statuses?.[k]?.allowed)
+    .filter((k) => !q || META[k].name.toLowerCase().includes(q))
+    .sort((a, b) => RANK[stateOf(a)] - RANK[stateOf(b)] || TOOLS.indexOf(a) - TOOLS.indexOf(b));
+}
+
+function iconHtml(k: Tool): string {
+  const icon = statuses?.[k]?.icon;
+  return icon ? `<span class="ic real"><img src="${esc(icon)}" alt=""></span>` : `<span class="ic">${esc(META[k].glyph)}</span>`;
+}
+
+function tileHtml(k: Tool): string {
+  const st = statuses![k];
+  const s = stateOf(k);
+  const m = META[k];
+  let sub = esc(m.desc);
+  let go = "Open";
+  let subClass = "sb";
+  if (s === "missing") {
+    sub = downloading.has(k) ? "Download opened in your browser. Install it, then come back." : `Not installed. Get it from ${esc(m.site)}.`;
+    go = `Get it ${svg("out")}`;
+  } else if (s === "nomodels") {
+    sub = esc(st.no_models ?? "");
+  } else if (s === "opening") {
+    sub = "Setting it up for Consus…";
+    go = `<span class="spinner" aria-hidden="true"></span>Opening`;
+  } else if (s === "running") {
+    sub = "Running";
+    const canShow = PLATFORM === "mac" || k === "vscode";
+    go = canShow ? "Show" : "Running";
+  } else if (s === "error") {
+    sub = svg("alert") + "<span>" + esc(shortError(errors.get(k))) + "</span>";
+    go = "Try again";
+  } else if (notices.has(k)) {
+    // The note itself is on the tool's page; the tile only says there is one.
+    sub = svg("info") + "<span>New note. See details.</span>";
+  } else if (st.managed) {
+    subClass += " managed";
+    sub = svg("lock") + "<span>Managed by your organization</span>";
+  }
+  const label = `${m.name}: ${s === "missing" ? "not installed, get it" : s === "running" ? "running, show it" : s === "nomodels" ? "unavailable" : s === "opening" ? "opening" : "open"}`;
+  const disabled = s === "nomodels" || s === "opening" ? ' aria-disabled="true"' : "";
+  let more = "";
+  if (s === "error") more += `<button class="btn is-ghost sm" data-copy-err="${k}">Copy details</button>`;
+  if ((k === "code" || k === "codex") && commandShown && (s === "ready" || s === "running")) {
+    more += `<button class="btn is-ghost sm" data-new="${k}">New window in a folder…</button>`;
+  }
+  return (
+    `<li data-app="${k}"><button class="tool" data-app="${k}" data-state="${s}" aria-label="${esc(label)}" title="${esc(m.name)}"${disabled}>` +
+    iconHtml(k) +
+    `<span class="txt"><span class="nm">${esc(m.name)}</span><span class="${subClass}">${sub}</span></span>` +
+    `<span class="go">${go}</span></button>` +
+    `<button class="info-btn${notices.has(k) ? " has-note" : ""}" data-info="${k}" aria-label="${notices.has(k) ? "A new note, and details" : "Details"} for ${esc(m.name)}" title="${notices.has(k) ? "New note" : "Details"}">${svg("info")}</button>` +
+    (more ? `<div class="tool-more">${more}</div>` : "") +
+    `</li>`
+  );
+}
+
+function renderTools(): void {
+  const list = $("tools");
+  const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".tool")?.dataset.app;
+  const shown = shownTools();
+  list.innerHTML = shown.map(tileHtml).join("");
+  list.querySelectorAll<HTMLImageElement>(".ic img").forEach((img) => {
+    img.onerror = () => {
+      const ic = img.parentElement!;
+      const k = ic.closest<HTMLElement>("[data-app]")?.dataset.app ?? "";
+      ic.classList.remove("real");
+      ic.textContent = isTool(k) ? META[k].glyph : "";
+    };
+  });
+  $("toolsWait").hidden = statuses !== null;
+  const anyAllowed = TOOLS.some((k) => statuses?.[k]?.allowed);
+  const empty = $("toolsEmpty");
+  empty.hidden = statuses === null || shown.length > 0;
+  empty.textContent = !anyAllowed ? "Your organization has not enabled any tools in the launcher." : "No tool matches that name.";
+  if (focused) list.querySelector<HTMLElement>(`.tool[data-app="${focused}"]`)?.focus();
+  renderRunning();
+  syncTray();
+}
+
+// The home view lists what is open, each with a way to bring it forward.
+function renderRunning(): void {
+  const open = TOOLS.filter((k) => running.has(k));
+  $("runningList").innerHTML = open
+    .map((k) => {
+      const canShow = PLATFORM === "mac" || k === "vscode";
+      return (
+        `<li>${iconHtml(k)}<span class="nm">${esc(META[k].name)}</span>` +
+        `<span class="state"><i class="dot" aria-hidden="true"></i>Running</span>` +
+        (canShow ? `<button class="btn is-outline sm" data-show="${k}">Bring forward</button>` : "") +
+        `</li>`
+      );
+    })
+    .join("");
+  $("keysHint").hidden = open.length > 0;
+}
 
 async function refreshTools(): Promise<void> {
-  const status = await invoke<Record<string, ToolStatus>>("detect_tools", { models: currentModels });
-  setUp = TOOLS.filter((k) => status[k]?.allowed && status[k]?.installed && !status[k]?.managed);
-  // Until the first answer, the list stays hidden: the org's settings and
-  // what is installed decide which tiles show and how they look.
-  $("p-open").classList.remove("pending");
-  // Set every time: the settings, and so this note, can change while the
-  // launcher runs.
-  $("whoNote").textContent =
-    settingsError ??
-    (TOOLS.some((k) => status[k]?.allowed) ? signedInNote() : "Your organization has not enabled any tools in the launcher.");
-  for (const key of TOOLS) {
-    const st = status[key] ?? { allowed: false, managed: false, installed: false, icon: null, no_models: null };
-    const b = toolTile(key);
-    // Tools the org's settings leave out are not shown at all.
-    b.style.display = st.allowed ? "" : "none";
-    if (!st.allowed) continue;
-    const go = b.querySelector<HTMLElement>(".go")!;
-    const sb = b.querySelector<HTMLElement>("[data-sb]")!;
-    const ic = b.querySelector<HTMLElement>(".ic")!;
-    if (st.icon) {
-      if (ic.querySelector("img")?.src !== st.icon) {
-        const img = document.createElement("img");
-        img.src = st.icon;
-        img.alt = "";
-        img.onerror = () => {
-          ic.classList.remove("real");
-          ic.textContent = ic.dataset.glyph ?? "";
-        };
-        ic.replaceChildren(img);
-      }
-      ic.classList.add("real");
-    } else {
-      ic.classList.remove("real");
-      ic.textContent = ic.dataset.glyph ?? "";
-    }
-    if (st.installed) {
-      delete b.dataset.missing;
-      b.classList.remove("missing");
-      if (go.textContent !== "RUNNING") go.textContent = "OPEN";
-      // Greyed, not hidden: the reason is what a person, or IT on a call,
-      // can act on. A tool already running stays usable until it exits.
-      const greyed = running.has(key) ? null : st.no_models;
-      b.classList.toggle("nomodels", greyed !== null);
-      // A machine-wide policy sets this tool up; the launcher just opens it.
-      sb.textContent = greyed ?? notices.get(key) ?? (st.managed ? "Managed by your organization" : (sb.dataset.d ?? ""));
-    } else {
-      b.dataset.missing = "1";
-      b.classList.remove("nomodels");
-      b.classList.add("missing");
-      go.textContent = "GET IT ↗";
-      sb.textContent = NOT_INSTALLED[key];
-    }
-  }
-  showNewWindow();
-}
-
-// The second action on the Claude Code and Codex tiles (macOS, where the
-// `consus` command is): another window, in a folder the person picks.
-function newWindowButton(key: Tool): HTMLButtonElement | null {
-  return document.querySelector<HTMLButtonElement>(`.newwin[data-new="${key}"]`);
-}
-
-function showNewWindow(): void {
-  for (const key of ["code", "codex"] as Tool[]) {
-    const b = toolTile(key);
-    const nw = newWindowButton(key);
-    if (!nw) continue;
-    nw.hidden = !commandShown || b.style.display === "none" || !!b.dataset.missing || b.classList.contains("nomodels");
-  }
-}
-
-async function launchInFolder(key: Tool): Promise<void> {
-  const b = toolTile(key);
-  const nw = newWindowButton(key)!;
-  const sb = b.querySelector<HTMLElement>("[data-sb]")!;
-  nw.disabled = true;
-  notices.delete(key);
-  sb.textContent = sb.dataset.d ?? "";
-  try {
-    // False: the person closed the folder dialog; nothing opened.
-    const opened = await invoke<boolean>("launch_tool_in_folder", { tool: key, rect: await glassRect(), models: currentModels ?? [] });
-    if (opened) {
-      running.add(key);
-      activateTile(b, key);
-      $("vscodeSteps").hidden = true;
-    }
-  } catch (err) {
-    sb.textContent = String(err);
-  } finally {
-    nw.disabled = false;
-  }
+  statuses = await invoke<Record<string, ToolStatus>>("detect_tools", { models: currentModels });
+  setUp = TOOLS.filter((k) => statuses![k]?.allowed && statuses![k]?.installed && !statuses![k]?.managed);
+  for (const k of TOOLS) if (statuses[k]?.installed) downloading.delete(k);
+  renderTools();
 }
 
 type CommandStatus =
@@ -636,18 +886,14 @@ type CommandStatus =
   | { state: "taken"; path: string }
   | { state: "failed"; message: string };
 
-// Whether this is a Mac with the `consus` command: the Rust side says null
-// elsewhere.
-let commandShown = false;
-
-// The note under the tiles about the `consus` command: how to use it, or the
-// one line that puts it on PATH, shown and never written for the person.
+// The note about the `consus` command: how to use it, or the one line that
+// puts it on PATH, shown and never written for the person.
 async function refreshCommandNote(): Promise<void> {
   const st = await invoke<CommandStatus | null>("consus_command_status").catch(() => null);
   commandShown = st !== null;
-  showNewWindow();
+  renderTools();
   const note = $("commandNote");
-  const terminalTools = (["code", "codex"] as Tool[]).filter((k) => toolTile(k).style.display !== "none");
+  const terminalTools = (["code", "codex"] as Tool[]).filter((k) => statuses?.[k]?.allowed);
   if (!st || terminalTools.length === 0 || !K.def) {
     note.hidden = true;
     return;
@@ -672,7 +918,8 @@ async function refreshCommandNote(): Promise<void> {
 
 function showNotice(key: Tool, message: string): void {
   notices.set(key, message);
-  toolTile(key).querySelector<HTMLElement>("[data-sb]")!.textContent = message;
+  renderTools();
+  if (view() === "tool" && detailTool === key) showToolDetail(key);
 }
 
 // The org's own MCP servers that are new or changed since this person was
@@ -683,11 +930,12 @@ async function showConnectorNotices(): Promise<void> {
   for (const n of due) if (isTool(n.tool)) showNotice(n.tool, n.message);
 }
 
-// The glass rect in screen points, where a launched app's window goes.
-async function glassRect(): Promise<{ x: number; y: number; w: number; h: number }> {
+// The stage rect in screen points, where a launched app's window goes
+// (macOS; Windows does not place windows).
+async function stageRect(): Promise<{ x: number; y: number; w: number; h: number }> {
   const win = getCurrentWindow();
   const [pos, scale] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
-  const r = $("glass").getBoundingClientRect();
+  const r = $("stage").getBoundingClientRect();
   const inset = 16;
   return {
     x: pos.x / scale + r.left + inset,
@@ -697,46 +945,60 @@ async function glassRect(): Promise<{ x: number; y: number; w: number; h: number
   };
 }
 
-function activateTile(b: HTMLButtonElement, key: Tool): void {
-  document.querySelectorAll<HTMLButtonElement>(".tool").forEach((x) => {
-    x.classList.remove("on");
-    const k = x.dataset.app ?? "";
-    const other = isTool(k) && x !== b && !running.has(k) && !x.dataset.missing;
-    if (other) x.querySelector(".go")!.textContent = "OPEN";
-  });
-  b.classList.add("on");
-  b.querySelector(".go")!.textContent = "RUNNING";
-  cur = key;
-  $("empty").style.display = "none";
-}
-
-async function launchTool(b: HTMLButtonElement, key: Tool): Promise<void> {
-  if (b.disabled || b.classList.contains("nomodels")) return;
-  const go = b.querySelector<HTMLElement>(".go")!;
-  const sb = b.querySelector<HTMLElement>("[data-sb]")!;
-  b.disabled = true;
-  go.textContent = "OPENING…";
+async function launchTool(key: Tool): Promise<void> {
+  const s = stateOf(key);
+  if (s === "opening" || s === "checking") return;
+  // Greyed out: the page says why, never a dead click.
+  if (s === "nomodels") return showToolDetail(key);
+  if (s === "missing") {
+    void openUrl(META[key].url);
+    downloading.add(key);
+    renderTools();
+    return;
+  }
+  const wasRunning = running.has(key);
+  opening.add(key);
+  errors.delete(key);
   // Cleared before the launch, not after: a notice sent during it must stay.
   notices.delete(key);
-  sb.textContent = sb.dataset.d ?? "";
+  if (view() === "account") setView("home");
+  renderTools();
+  if (view() === "tool" && detailTool === key) showToolDetail(key);
   try {
-    await invoke("launch_tool", { tool: key, rect: await glassRect(), models: currentModels ?? [] });
+    await invoke("launch_tool", { tool: key, rect: await stageRect(), models: currentModels ?? [] });
     running.add(key);
-    activateTile(b, key);
-    // The steps belong to VS Code; another tool's window takes the glass.
-    $("vscodeSteps").hidden = key !== "vscode";
+    // The steps belong to VS Code; another tool's window takes the stage.
     if (key === "vscode") showVsCodeSteps();
+    else if (!wasRunning) $("vscodeSteps").hidden = true;
   } catch (err) {
-    go.textContent = "OPEN";
-    sb.textContent = String(err);
+    errors.set(key, String(err));
+    lastProblem = `${META[key].name}: ${String(err)}`;
   } finally {
-    b.disabled = false;
+    opening.delete(key);
+    renderTools();
+    if (view() === "tool" && detailTool === key) showToolDetail(key);
   }
 }
 
+async function launchInFolder(key: Tool): Promise<void> {
+  errors.delete(key);
+  notices.delete(key);
+  try {
+    // False: the person closed the folder dialog; nothing opened.
+    const opened = await invoke<boolean>("launch_tool_in_folder", { tool: key, rect: await stageRect(), models: currentModels ?? [] });
+    if (opened) {
+      running.add(key);
+      $("vscodeSteps").hidden = true;
+    }
+  } catch (err) {
+    errors.set(key, String(err));
+    lastProblem = `${META[key].name}: ${String(err)}`;
+  }
+  renderTools();
+}
+
 // VS Code cannot take the key from the launcher, so every time it opens the
-// steps to paste it are shown, with the key one click away. In the side
-// panel, under the tiles: a window in the glass would cover them there. Copied from
+// steps to paste it are shown, with the key one click away. Copied from
 // Rust, never through this page; cleared from the clipboard after two
 // minutes.
 function showVsCodeSteps(): void {
@@ -752,42 +1014,195 @@ function wireVsCodeSteps(): void {
       (err) => (note.textContent = String(err)),
     );
   });
-  $("vscodeDone").addEventListener("click", () => {
-    $("vscodeSteps").hidden = true;
-  });
+  $("vscodeDone").addEventListener("click", () => ($("vscodeSteps").hidden = true));
 }
 
 function wireTools(): void {
-  document.querySelectorAll<HTMLButtonElement>(".newwin").forEach((nw) => {
-    nw.addEventListener("click", () => {
-      const a = nw.dataset.new ?? "";
-      if (isTool(a)) void launchInFolder(a);
-    });
+  $("tools").addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    const nw = t.closest<HTMLElement>("[data-new]");
+    if (nw) {
+      const k = nw.dataset.new ?? "";
+      if (isTool(k)) void launchInFolder(k);
+      return;
+    }
+    const ce = t.closest<HTMLElement>("[data-copy-err]");
+    if (ce) {
+      const k = ce.dataset.copyErr ?? "";
+      if (isTool(k)) void copyError(k);
+      return;
+    }
+    const info = t.closest<HTMLElement>("[data-info]");
+    if (info) {
+      const k = info.dataset.info ?? "";
+      if (isTool(k)) showToolDetail(k);
+      return;
+    }
+    const tile = t.closest<HTMLElement>(".tool");
+    const k = tile?.dataset.app ?? "";
+    if (isTool(k)) void launchTool(k);
   });
-  document.querySelectorAll<HTMLButtonElement>(".tool").forEach((b) => {
-    b.addEventListener("click", () => {
-      const a = b.dataset.app ?? "";
-      if (!isTool(a)) return;
-      if (b.dataset.missing) {
-        void openUrl(DOWNLOAD[a]);
-        b.querySelector("[data-sb]")!.textContent = "Download opened in your browser. Install it, then come back.";
-        return;
-      }
-      void launchTool(b, a);
-    });
+  $("runningList").addEventListener("click", (e) => {
+    const k = (e.target as HTMLElement).closest<HTMLElement>("[data-show]")?.dataset.show ?? "";
+    if (isTool(k)) void launchTool(k);
+  });
+  $("filterIn").addEventListener("input", renderTools);
+  $("filterIn").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      document.querySelector<HTMLElement>("#tools .tool")?.focus();
+    } else if (e.key === "Enter") {
+      const first = document.querySelector<HTMLElement>("#tools .tool");
+      if (first) first.click();
+    } else if (e.key === "Escape") {
+      ($("filterIn") as HTMLInputElement).value = "";
+      renderTools();
+    }
+  });
+  // Arrow keys move between tools; typing anywhere finds one.
+  document.addEventListener("keydown", (e) => {
+    if ($<HTMLDialogElement>("confirmDlg").open || view() === "signin" || !K.def) return;
+    const target = e.target as HTMLElement;
+    const tile = target.closest?.(".tool");
+    if (tile && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const all = [...document.querySelectorAll<HTMLElement>("#tools .tool")];
+      const i = all.indexOf(tile as HTMLElement);
+      const next = e.key === "ArrowDown" ? all[i + 1] : i === 0 ? $("filterIn") : all[i - 1];
+      next?.focus();
+      return;
+    }
+    if (target.matches("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key.length === 1 && /\S/.test(e.key)) {
+      if (view() === "account" || view() === "tool") setView("home");
+      // Typing looks for a tool, so a collapsed list opens first.
+      if ($("app").dataset.panel === "rail") $("panelToggle").click();
+      const f = $<HTMLInputElement>("filterIn");
+      f.focus();
+      f.value += e.key;
+      renderTools();
+      e.preventDefault();
+    } else if (e.key === "Escape" && (view() === "account" || view() === "tool")) {
+      setView("home");
+    }
   });
 }
 
-function wireTabs(): void {
-  document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => {
-    b.addEventListener("click", () => {
-      document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((x) => {
-        x.classList.toggle("on", x === b);
-        x.setAttribute("aria-selected", x === b ? "true" : "false");
-      });
-      (["open", "keys"] as const).forEach((n) => $("p-" + n).classList.toggle("on", b.dataset.tab === n));
-    });
+// The tool's own page: what the launcher sets up, and an error in full.
+let detailTool: Tool | null = null;
+
+function showToolDetail(k: Tool): void {
+  detailTool = k;
+  const m = META[k];
+  const d = DETAILS[k];
+  const st = statuses?.[k];
+  const s = stateOf(k);
+  $("toolTitle").textContent = m.name;
+  $("toolIcon").innerHTML = iconHtml(k);
+  const web = settingsNow?.values?.web_access;
+  const rows: [string, string][] = st?.managed
+    ? [
+        ["Set up by", "Your organization's lock on this computer. The launcher only opens it."],
+        ["Your setup", d.yours],
+      ]
+    : [
+        ["Opens", d.opens],
+        ["Settings", home(d.writes)],
+        ["Your setup", home(d.yours)],
+        ["Models", K.def ? `The ${K.def.models} your key can use, through the Consus gateway` : "The ones your key can use"],
+        ["Turned off", d.off],
+        ["Web access", web === undefined ? "Your organization's setting" : web ? "On: the agent may reach the web from this computer" : "Off: the agent cannot reach the web from this computer"],
+      ];
+  // The MCP servers the org turned on that this tool gets. A tool the org's
+  // lock manages is not the launcher's to say.
+  const servers = settingsNow?.values?.tool_connectors?.[k] ?? [];
+  if (!st?.managed) rows.splice(rows.length - 2, 0, ["MCP servers", servers.length ? `Connected: ${servers.join(", ")}` : "None connected"]);
+  if (d.outside) rows.push(["Outside the launcher", d.outside]);
+  rows.push(["Sign out", "Removes these settings and keeps your history."]);
+  $("toolRows").innerHTML = rows.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join("");
+  const note = notices.get(k);
+  $("toolNote").hidden = !note;
+  $("toolNoteT").textContent = note ?? "";
+  const err = errors.get(k);
+  $("toolErr").hidden = !err;
+  if (err) {
+    $("toolErrT").textContent = shortError(err);
+    $("toolErrNext").textContent = "Nothing was changed by this attempt that sign out would not undo. Try again; if it happens again, copy the details for your IT team.";
+  }
+  const open = $<HTMLButtonElement>("toolOpen");
+  open.hidden = s === "nomodels" || s === "checking";
+  open.innerHTML = s === "missing" ? `Get ${esc(m.name)} ${svg("out")}` : s === "running" ? "Bring forward" : `Open ${esc(m.name)}`;
+  if (s === "nomodels") $("toolRows").insertAdjacentHTML("afterbegin", `<div><dt>Unavailable</dt><dd>${esc(st?.no_models ?? "")}</dd></div>`);
+  setView("tool");
+}
+
+function wireToolDetail(): void {
+  $("toolOpen").addEventListener("click", () => {
+    if (detailTool) void launchTool(detailTool);
   });
+  $("toolRetry").addEventListener("click", () => {
+    if (detailTool) void launchTool(detailTool);
+  });
+  $("toolCopy").addEventListener("click", () => {
+    if (detailTool) void copyError(detailTool);
+  });
+  document.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.closest("[data-back]")) setView("home");
+    if (t.closest("[data-portal]")) void openUrl(PORTAL_URL);
+  });
+  $("syncNow").addEventListener("click", async () => {
+    const b = $<HTMLButtonElement>("syncNow");
+    b.disabled = true;
+    const ok = await syncPolicy(true);
+    b.disabled = false;
+    toast(ok ? "Settings are up to date with the Consus portal." : "Could not reach the Consus portal. Your saved settings are still in use.");
+  });
+}
+
+function copyError(k: Tool): Promise<void> {
+  return navigator.clipboard
+    .writeText(`${META[k].name}: ${errors.get(k) ?? ""}\n\n${diagnostics()}`)
+    .then(() => toast("Details copied. They hold no key."), () => toast("Could not copy."));
+}
+
+// ---------- Tray ----------
+
+// The tray menu follows the window: who is signed in, and the tools that
+// can open now. Ignored where there is no tray.
+function syncTray(): void {
+  const status = !K.def
+    ? view() === "problem"
+      ? "Cannot reach Consus"
+      : "Not signed in"
+    : settingsError
+      ? "Settings need attention"
+      : `Signed in as ${K.def.user}`;
+  const tools = K.def && !settingsError
+    ? TOOLS.filter((k) => ["ready", "running", "error"].includes(stateOf(k)) && statuses?.[k]?.allowed)
+        .sort((a, b) => RANK[stateOf(a)] - RANK[stateOf(b)])
+        .map((k) => ({ key: k, label: (running.has(k) ? "Show " : "Open ") + META[k].name }))
+    : [];
+  void invoke("set_tray", { status, tools }).catch(() => undefined);
+}
+
+// ---------- Startup and problems ----------
+
+function showProblem(kind: "offline" | "rejected", detail: string): void {
+  lastProblem = detail;
+  $("problemBadgeT").textContent = kind === "offline" ? "Offline" : "Consus did not answer";
+  $("problemBadge").className = "badge" + (kind === "rejected" ? " danger" : "");
+  $("problemTitle").textContent = kind === "offline" ? "Cannot reach Consus" : "Consus could not check your key";
+  $("problemText").textContent =
+    kind === "offline"
+      ? "The launcher could not reach the Consus gateway. Check your network or VPN, then retry."
+      : "The Consus gateway answered with an error. This is usually brief.";
+  $("problemStill").textContent =
+    "Your key is still in your keychain and nothing on this computer was changed. Tools need the gateway to answer, so they will not work until it does." +
+    (detail ? " Details: " + detail : "");
+  $("problemSignin").hidden = kind !== "rejected";
+  $("problemCopied").textContent = "";
+  setView("problem");
 }
 
 async function restoreSession(): Promise<void> {
@@ -795,7 +1210,12 @@ async function restoreSession(): Promise<void> {
   // is adopted, so nobody signs in twice.
   let storedKey = await invoke<string | null>("keychain_get_key");
   if (!storedKey) storedKey = await invoke<string | null>("adopt_helper_key").catch(() => null);
-  if (!storedKey || userConnected) return;
+  if (userConnected) return;
+  if (!storedKey) {
+    setConnected(false);
+    if (settingsError) showSigninNotice(settingsError);
+    return;
+  }
   signinMeta = await invoke<SigninMeta | null>("signin_info").catch(() => null);
   let result: ConnectResult;
   try {
@@ -804,23 +1224,46 @@ async function restoreSession(): Promise<void> {
     // If the user connected with a new key while this was in flight, the
     // stored key is no longer the one we validated, so leave it alone.
     if (userConnected) return;
-    if ((err as ConnectError).kind === "Revoked") {
+    const e = err as ConnectError;
+    if (e.kind === "Revoked") {
       // Forgotten for good, the helper script's copy included, so it is
       // not adopted again at the next start.
       await invoke("discard_dead_key").catch(() => undefined);
       await loadSettings().catch(() => undefined);
       signinMeta = null;
-      $("signinErr").textContent = REVOKED_MESSAGE;
+      setConnected(false);
+      showSigninNotice(REVOKED_MESSAGE);
     } else if (settingsError) {
-      $("signinErr").textContent = settingsError;
+      setConnected(false);
+      showSigninNotice(settingsError);
+    } else {
+      // Network or a gateway error: the stored key is left alone, and the
+      // person is told what happened, with Retry.
+      showProblem(e.kind === "Network" ? "offline" : "rejected", "message" in e ? e.message : "");
     }
-    // Network/Rejected failures at startup: leave the stored key alone and
-    // stay on first-run rather than guess at a transient-vs-permanent error.
     return;
   }
   if (userConnected) return;
   K.def = applyConnectResult(storedKey, result);
   setConnected(true);
+}
+
+function wireProblem(): void {
+  $("problemRetry").addEventListener("click", async () => {
+    const b = $<HTMLButtonElement>("problemRetry");
+    b.disabled = true;
+    b.textContent = "Retrying…";
+    await restoreSession().catch(() => undefined);
+    b.disabled = false;
+    b.textContent = "Retry";
+  });
+  $("problemSignin").addEventListener("click", () => {
+    setConnected(false);
+    void signIn();
+  });
+  document.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest("[data-copy-diag]")) void copyDiagnostics();
+  });
 }
 
 interface Update {
@@ -829,45 +1272,70 @@ interface Update {
 }
 
 // The portal's note of the newest launcher, read at start and twice a day.
-// The launcher never updates itself: this only points at the download.
+// The launcher never updates itself: this only points at the download, as
+// a quiet line in the panel, never a dialog.
 async function checkUpdate(): Promise<void> {
   const u = await invoke<Update | null>("check_update").catch(() => null);
   const b = $("update");
   if (!u) {
-    b.style.display = "none";
+    b.hidden = true;
     return;
   }
-  b.textContent = `Consus Launcher ${u.version} is available. Download ↗`;
+  b.innerHTML =
+    `<i class="dot" aria-hidden="true"></i><span><b>Update available: ${esc(u.version)}</b><br>You have ${esc(version || "an older version")}. Download and install it; the launcher does not update itself.</span>` +
+    `<span class="go">Download ${svg("out")}</span>`;
   b.onclick = () => void openUrl(u.url);
-  b.style.display = "";
+  b.hidden = false;
+}
+
+// ---------- Window ----------
+
+function wireWindow(): void {
+  const win = getCurrentWindow();
+  // macOS: a double click on the bar zooms, as on any title bar.
+  document.querySelector(".bar")!.addEventListener("dblclick", () => {
+    if (PLATFORM === "mac") void win.toggleMaximize();
+  });
+  // Closing or quitting would close tools the launcher started: ask first.
+  void listen<string[]>("quit-requested", async (e) => {
+    const n = e.payload.length;
+    const choice = await confirmWith({
+      title: "Quit Consus Launcher?",
+      text: `${n === 1 ? "This tool was" : `These ${n} tools were`} opened by the launcher and will close with it:`,
+      list: e.payload,
+      note: "Unsaved work in them may be lost. Tools you opened yourself stay open.",
+      ok: n === 1 ? "Quit and close 1 tool" : `Quit and close ${n} tools`,
+      danger: true,
+      alt: PLATFORM === "windows" ? "Minimize instead" : undefined,
+    });
+    if (choice === "ok") void invoke("quit_launcher");
+    else if (choice === "alt") void win.minimize();
+  });
+  // A tool chosen in the tray menu opens as if its tile were clicked.
+  void listen<string>("tray-open-tool", (e) => {
+    if (isTool(e.payload) && K.def) void launchTool(e.payload);
+  });
 }
 
 function init(): void {
-  document.querySelectorAll<HTMLElement>(".tool [data-sb]").forEach((el) => {
-    el.dataset.d = el.textContent ?? "";
-  });
-  document.querySelectorAll<HTMLElement>(".tool .ic").forEach((ic) => {
-    ic.dataset.glyph = ic.textContent ?? "";
-  });
-  wireWindowControls();
-  wireConnect();
-  wireKeysTab();
+  wireWindow();
+  wireSignin();
+  wireAccount();
   wireTools();
   wireVsCodeSteps();
-  wireTabs();
+  wireProblem();
+  wireToolDetail();
+  void getVersion()
+    .then((v) => {
+      version = v;
+      $("version").textContent = "Version " + v;
+      $("aboutLine").textContent = "Consus Launcher " + v + ". Open source, Apache-2.0.";
+    })
+    .catch(() => undefined);
   void listen<string>("tool-exited", (e) => {
     if (!isTool(e.payload)) return;
     running.delete(e.payload);
     if (e.payload === "vscode") $("vscodeSteps").hidden = true;
-    const b = toolTile(e.payload);
-    b.classList.remove("on");
-    b.querySelector(".go")!.textContent = "OPEN";
-    if (cur === e.payload) {
-      const next = [...running][0] ?? null;
-      cur = next;
-      if (next) toolTile(next).classList.add("on");
-    }
-    if (running.size === 0) $("empty").style.display = "";
     void refreshTools();
   });
   void listen<{ tool: string; message: string }>("tool-notice", (e) => {
@@ -881,7 +1349,8 @@ function init(): void {
   setInterval(() => void checkUpdate(), 12 * 60 * 60 * 1000);
   void loadSettings()
     .catch(() => undefined)
-    .then(restoreSession);
+    .then(restoreSession)
+    .catch((err) => showProblem("offline", String(err)));
 }
 
 init();

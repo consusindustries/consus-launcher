@@ -8,93 +8,232 @@
 <script type="module" src="/src/main.ts" defer></script>
 </head>
 <body>
-  <div class="win">
-    <div class="chrome" id="chrome" data-tauri-drag-region>
-      <div class="lights">
-        <i data-action="close"></i>
-        <i data-action="minimize"></i>
-        <i data-action="maximize"></i>
-      </div>
-      <img class="logo" src="/src/assets/logo/logo-wordmark-ink.svg" alt="Consus" height="15">
-      <span style="margin-left:auto">LAUNCHER</span>
-    </div>
-    <div class="body">
-      <div class="glass" id="glass">
-        <div class="empty" id="empty"><b>Connect, then pick a tool.</b><span>It opens here, configured for Consus. No setup.</span></div>
-      </div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-out" viewBox="0 0 16 16"><path d="M6 3.5h6.5V10M12.5 3.5 4 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.2 14.2 13H1.8Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.4" r=".9" fill="currentColor"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="5" r=".9" fill="currentColor"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2M3.58 3.58l1.41 1.41M11.01 11.01l1.41 1.41M3.58 12.42l1.41-1.41M11.01 4.99l1.41-1.41" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.75 13.75c.55-2.6 2.65-4 5.25-4s4.7 1.4 5.25 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-side" viewBox="0 0 16 16"><rect x="2" y="2.75" width="12" height="10.5" rx="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.25 3v10" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
 
-      <aside class="panel">
-        <div class="org"><div class="who"><b id="orgName">Consus</b><span class="from" id="settingsFrom"></span></div><span class="status off" id="status"><i></i><span id="statusT">NOT CONNECTED</span></span></div>
+<div class="app" id="app" data-view="loading">
+  <header class="bar on-dark" data-tauri-drag-region>
+    <span class="bar-brand" data-tauri-drag-region>
+      <img class="logo" src="/src/assets/logo/logo-wordmark-ink.svg" alt="Consus" height="16" data-tauri-drag-region>
+    </span>
+  </header>
 
-        <div class="connect" id="connect">
-          <h2>Sign in to Consus</h2>
-          <p>With your company account, in your browser. One time; after this, every tool is one click.</p>
-          <button class="cta" id="signinBtn">SIGN IN WITH CONSUS &#8599;</button>
-          <div class="signin-wait" id="signinWait" style="display:none"><span>Waiting for you to approve in the browser&hellip;</span><button class="mini" id="signinCancel">CANCEL</button></div>
-          <div class="err" id="signinErr" role="alert"></div>
+  <div class="body">
+    <!-- The stage: where a tool's window is placed on macOS, and where the
+         launcher shows sign-in, account and problems. Always a solid surface. -->
+    <main class="stage" id="stage" tabindex="-1">
+
+      <section class="view" id="v-loading" aria-label="Starting">
+        <div class="center">
+          <span class="spinner" aria-hidden="true"></span>
+          <p class="text">Checking your session&hellip;</p>
+        </div>
+      </section>
+
+      <section class="view" id="v-signin" aria-labelledby="signinTitle">
+        <div class="center narrow">
+          <h1 class="h1" id="signinTitle">Sign in to Consus</h1>
+          <p class="sub" id="signinSub">Use your company account. Your tools open ready to use.</p>
+
+          <div class="notice warn" id="signinNotice" role="alert" hidden><svg class="i"><use href="#i-alert"/></svg><span id="signinNoticeT"></span></div>
+
+          <div class="signin-idle" id="signinIdle">
+            <button class="btn" id="signinBtn">Sign in <svg class="i"><use href="#i-out"/></svg></button>
+          </div>
+
+          <div class="card wait" id="signinWait" hidden aria-live="polite">
+            <div class="wait-row"><span class="spinner" aria-hidden="true"></span><b id="signinWaitT">Waiting for you to approve in the browser</b></div>
+            <p class="small" id="signinWaitD">A Consus page opened in your browser. Approve there, then come back.</p>
+            <div class="row">
+              <button class="btn is-outline sm" id="signinReopen">Open the browser again</button>
+              <button class="btn is-ghost sm" id="signinCancel">Cancel</button>
+            </div>
+          </div>
+
+          <div class="notice danger" id="signinErr" role="alert" hidden>
+            <svg class="i"><use href="#i-alert"/></svg>
+            <div><span id="signinErrT"></span>
+              <div class="row"><button class="btn sm" id="signinRetry">Try again</button><button class="btn is-ghost sm" data-copy-diag>Copy details</button></div>
+            </div>
+          </div>
+
           <details class="alt" id="pasteAlt">
-            <summary>Have an API key instead?</summary>
-            <div class="cs"><div class="cn" id="c1">1</div><div><b>Open the portal</b><span>Sign in the way you normally do.</span><br><button class="link" id="openPortal">Open portal.consus.io &#8599;</button></div></div>
-            <div class="cs"><div class="cn" id="c2">2</div><div><b>Create a key</b><span>Key management, Create key. Name it after this machine. Copy it.</span></div></div>
-            <div class="cs"><div class="cn" id="c3">3</div><div><b>Paste it here</b><span>Goes in your system keychain. Never shown again.</span>
-              <input class="keyin" id="keyIn" type="password" placeholder="Paste your Consus API key&hellip;" autocomplete="off" spellcheck="false" aria-label="Consus API key">
-              <button class="cta" id="connectBtn">CONNECT</button>
-              <div class="err" id="keyErr" role="alert"></div></div></div>
+            <summary>Use an API key instead</summary>
+            <ol class="steps">
+              <li><b>Open the portal</b><span>Sign in the way you normally do.</span>
+                <button class="btn is-outline sm" id="openPortal">Open portal.consus.io <svg class="i"><use href="#i-out"/></svg></button></li>
+              <li><b>Create a key</b><span>Open <strong>API keys</strong>, then <strong>Create key</strong>. Name it after this computer and copy it.</span></li>
+              <li><b>Paste it here</b><span>It goes into your system keychain and is never shown again.</span>
+                <div class="field">
+                  <label class="sr" for="keyIn">Consus API key</label>
+                  <input class="input mono" id="keyIn" type="password" placeholder="Paste your Consus API key" autocomplete="off" spellcheck="false">
+                  <button class="btn sm" id="connectBtn">Connect</button>
+                </div>
+                <p class="field-err" id="keyErr" role="alert"></p></li>
+            </ol>
           </details>
         </div>
+      </section>
 
-        <div id="main" style="display:none;flex:1;min-height:0;flex-direction:column">
-        <div class="tabs" role="tablist"><button class="on" data-tab="open" role="tab" aria-selected="true">Open</button><button data-tab="keys" role="tab" aria-selected="false">Keys</button></div>
+      <section class="view" id="v-problem" aria-labelledby="problemTitle">
+        <div class="center narrow">
+          <span class="badge" id="problemBadge"><svg class="i"><use href="#i-alert"/></svg><span id="problemBadgeT">Offline</span></span>
+          <h1 class="h1" id="problemTitle"></h1>
+          <p class="sub" id="problemText"></p>
+          <p class="small" id="problemStill"></p>
+          <div class="row">
+            <button class="btn" id="problemRetry">Retry</button>
+            <button class="btn is-outline" id="problemSignin" hidden>Sign in again</button>
+            <button class="btn is-ghost" data-copy-diag>Copy diagnostics</button>
+          </div>
+          <p class="small copied" id="problemCopied" aria-live="polite"></p>
+        </div>
+      </section>
 
-        <div class="tabpane on pending" id="p-open">
-          <p class="h">Open with the right setup</p>
-          <p class="wait">Checking your tools&hellip;</p>
-          <button class="tool" data-app="desktop"><span class="ic">C</span><span><div class="nm">Claude Desktop</div><div class="sb" data-sb="desktop">Chat, docs, analysis</div></span><span class="go">OPEN</span></button>
-          <button class="tool" data-app="chatgpt"><span class="ic">G</span><span><div class="nm">ChatGPT</div><div class="sb" data-sb="chatgpt">Chat, docs, analysis</div></span><span class="go">OPEN</span></button>
-          <button class="tool" data-app="code"><span class="ic">&gt;_</span><span><div class="nm">Claude Code</div><div class="sb" data-sb="code">Terminal agent</div></span><span class="go">OPEN</span></button>
-          <button class="mini newwin" data-new="code" hidden>NEW WINDOW IN A FOLDER&hellip;</button>
-          <button class="tool" data-app="codex"><span class="ic">&gt;_</span><span><div class="nm">Codex</div><div class="sb" data-sb="codex">Terminal agent</div></span><span class="go">OPEN</span></button>
-          <button class="mini newwin" data-new="codex" hidden>NEW WINDOW IN A FOLDER&hellip;</button>
-          <button class="tool" data-app="pi"><span class="ic">π</span><span><div class="nm">Pi</div><div class="sb" data-sb="pi">Terminal agent</div></span><span class="go">OPEN</span></button>
-          <button class="tool" data-app="opencode"><span class="ic">O</span><span><div class="nm">OpenCode</div><div class="sb" data-sb="opencode">Terminal agent</div></span><span class="go">OPEN</span></button>
-          <button class="tool" data-app="cline"><span class="ic">C</span><span><div class="nm">Cline</div><div class="sb" data-sb="cline">Terminal agent</div></span><span class="go">OPEN</span></button>
-          <button class="tool" data-app="factory"><span class="ic">F</span><span><div class="nm">Factory</div><div class="sb" data-sb="factory">Terminal agent</div></span><span class="go">OPEN</span></button>
-          <button class="tool" data-app="vscode"><span class="ic">VS</span><span><div class="nm">VS Code</div><div class="sb" data-sb="vscode">Its own VS Code. Do not sign in to GitHub there.</div></span><span class="go">OPEN</span></button>
-          <div class="steps" id="vscodeSteps" hidden>
-            <b>Give VS Code your key</b>
-            <span class="when">First time, or after a new key:</span>
-            <ol>
+      <section class="view" id="v-home" aria-labelledby="homeTitle">
+        <div class="home">
+          <div class="home-main">
+            <h1 class="h1" id="homeTitle">Pick a tool</h1>
+            <p class="sub" id="homeSub">It opens here, already set up for Consus.</p>
+            <div class="notice warn" id="homeProblem" role="alert" hidden><svg class="i"><use href="#i-alert"/></svg><div><span id="homeProblemT"></span><div class="row"><button class="btn is-ghost sm" data-copy-diag>Copy details</button></div></div></div>
+            <ul class="running" id="runningList" aria-label="Open tools"></ul>
+            <p class="small keys-hint" id="keysHint">Type to find a tool. Use the arrow keys to move and Enter to open.</p>
+          </div>
+
+          <div class="card steps-card" id="vscodeSteps" hidden>
+            <p class="label">VS Code</p>
+            <h2 class="h2">Give VS Code your key</h2>
+            <p class="small">First time, or after a new key:</p>
+            <ol class="numbered">
               <li>Trust the folder when VS Code asks (or click <strong>Manage</strong> in the Restricted Mode banner, then <strong>Trust</strong>).</li>
               <li>Click the model name in the chat box, then the <strong>+</strong> at the top of the list.</li>
               <li>Right-click the Consus model and pick <strong>Update API Key</strong>.</li>
-              <li><button class="cta" id="vscodeCopy">COPY KEY</button> then paste it there and press Enter.</li>
+              <li><button class="btn sm" id="vscodeCopy">Copy key</button> then paste it there and press Enter.</li>
               <li>Start a new chat.</li>
             </ol>
-            <span class="copied" id="vscodeCopied" aria-live="polite"></span>
-            <span class="warn">Do not sign in to GitHub in this VS Code. If it asks, start a new chat instead.</span>
-            <button class="mini" id="vscodeDone">DONE</button>
+            <p class="small copied" id="vscodeCopied" aria-live="polite"></p>
+            <p class="notice warn"><svg class="i"><use href="#i-alert"/></svg><span>Do not sign in to GitHub in this VS Code. If it asks, start a new chat instead.</span></p>
+            <div class="row end"><button class="btn is-outline sm" id="vscodeDone">Done</button></div>
           </div>
-          <p class="note" id="whoNote"></p>
-          <p class="note" id="commandNote" hidden></p>
-        </div>
 
-        <div class="tabpane" id="p-keys">
-          <p class="h">Your key</p>
-          <div class="krow" id="defRow"></div>
-          <p class="note" id="keyNote">Every tool uses this key. It lives in your system keychain.</p>
-          <p class="h" style="margin-top:18px">Settings</p>
-          <div class="krow" id="settingsRow" style="display:none"></div>
-          <p class="note" id="settingsNote"></p>
-          <button class="mini" id="signOut" style="margin-top:18px;opacity:.7">SIGN OUT</button>
-          <p class="note" id="signOutNote">Revokes this computer's key in Consus and removes the launcher's settings from every tool.</p>
+          <div class="home-foot">
+            <p class="small" id="commandNote" hidden></p>
+            <p class="small">Tools talk to the Consus gateway directly. Nothing you send passes through this app. A tool that is not installed links to its vendor; Consus never installs software.</p>
+          </div>
         </div>
+      </section>
 
+      <section class="view" id="v-tool" aria-labelledby="toolTitle">
+        <div class="page">
+          <button class="btn is-ghost sm back" data-back><svg class="i"><use href="#i-back"/></svg>Back to tools</button>
+          <div class="tool-head"><span id="toolIcon"></span><h1 class="h1" id="toolTitle"></h1></div>
+          <div class="notice warn" id="toolErr" role="alert" hidden><svg class="i"><use href="#i-alert"/></svg><div><b id="toolErrT"></b><p class="small" id="toolErrNext"></p><div class="row"><button class="btn sm" id="toolRetry">Try again</button><button class="btn is-ghost sm" id="toolCopy">Copy details</button></div></div></div>
+          <div class="notice" id="toolNote" role="status" hidden><svg class="i"><use href="#i-info"/></svg><span id="toolNoteT"></span></div>
+          <dl class="settings" id="toolRows"></dl>
+          <div class="row"><button class="btn" id="toolOpen">Open</button></div>
         </div>
+      </section>
 
-        <button class="update" id="update" style="display:none"></button>
-        <div class="foot">Tools talk to the Consus gateway directly. Nothing you send passes through this app.</div>
-      </aside>
-    </div>
+      <section class="view" id="v-account" aria-labelledby="accountTitle">
+        <div class="page">
+          <button class="btn is-ghost sm back" id="accountBack" data-back><svg class="i"><use href="#i-back"/></svg>Back to tools</button>
+          <h1 class="h1" id="accountTitle">Account</h1>
+
+          <div class="card">
+            <p class="label quiet">Signed in</p>
+            <div class="kv" id="whoRows"></div>
+            <div class="row" id="keyActions">
+              <button class="btn is-outline sm" id="replaceKey">Replace key</button>
+            </div>
+            <div id="replaceBox" hidden>
+              <p class="small">In the portal, open <strong>API keys</strong>, then <strong>Create key</strong>. Paste the new key here.</p>
+              <p class="small">Saving replaces this computer's key. A key from signing in is revoked. Each tool's settings stay and use the new key at their next start.</p>
+              <div class="field">
+                <label class="sr" for="replaceIn">New key</label>
+                <input class="input mono" id="replaceIn" type="password" placeholder="Paste a key from portal.consus.io" autocomplete="off" spellcheck="false">
+                <button class="btn sm" id="replaceSave">Save</button>
+              </div>
+              <p class="field-err" id="replaceErr" role="alert"></p>
+              <div class="row"><button class="btn is-ghost sm" id="replaceCancel">Cancel</button><button class="btn is-ghost sm" id="replacePortal">Open the portal <svg class="i"><use href="#i-out"/></svg></button></div>
+            </div>
+            <p class="small" id="keyNote"></p>
+          </div>
+
+          <div class="card">
+            <p class="label quiet">Settings</p>
+            <p class="small">What your organization chose, and where each value comes from.</p>
+            <dl class="settings" id="settingsRows"></dl>
+            <p class="small" id="settingsNote"></p>
+            <div class="row"><button class="btn is-outline sm" id="syncNow">Sync now</button><span class="small" id="syncedAt"></span></div>
+          </div>
+
+          <div class="card">
+            <p class="label quiet">Sign out</p>
+            <p class="small" id="signOutNote">Revokes this computer's key in Consus, so it stops working in every tool, and removes the launcher's settings from each tool. Your history stays.</p>
+            <div class="row"><button class="btn is-danger-outline" id="signOut">Sign out of Consus</button></div>
+          </div>
+
+          <p class="small center-text" id="aboutLine"></p>
+        </div>
+      </section>
+    </main>
+
+    <aside class="panel on-dark" id="panel" aria-label="Tools">
+      <button class="panel-toggle" id="panelToggle" aria-controls="panel" aria-expanded="true" aria-label="Collapse the tool list" title="Collapse the tool list"><svg class="i" aria-hidden="true"><use href="#i-side"/></svg></button>
+      <div class="who">
+        <p class="org" id="orgName">Consus</p>
+        <p class="who-line" id="whoLine"></p>
+        <p class="conn" id="conn"><i class="dot" aria-hidden="true"></i><span id="connT">Connected</span></p>
+        <p class="from" id="settingsFrom"></p>
+      </div>
+
+      <div class="filter">
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <label class="sr" for="filterIn">Find a tool</label>
+        <input id="filterIn" class="filter-in" type="search" placeholder="Find a tool" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="tools-wrap">
+        <p class="wait-tools" id="toolsWait"><span class="spinner" aria-hidden="true"></span>Checking your tools&hellip;</p>
+        <ul class="tools" id="tools" aria-label="Tools"></ul>
+        <p class="empty-tools small" id="toolsEmpty" hidden></p>
+      </div>
+
+      <div class="panel-foot">
+        <button class="update" id="update" hidden></button>
+        <div class="foot-row">
+          <button class="btn is-ghost sm" id="accountBtn" aria-label="Account and settings"><svg class="i"><use href="#i-user"/></svg><span class="lbl">Account</span></button>
+          <span class="version" id="version"></span>
+        </div>
+      </div>
+    </aside>
   </div>
+
+  <dialog class="dialog" id="confirmDlg" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <form method="dialog">
+      <h2 class="h2" id="confirmTitle"></h2>
+      <p class="text" id="confirmText"></p>
+      <ul class="dlg-list" id="confirmList"></ul>
+      <p class="small" id="confirmNote"></p>
+      <div class="row end">
+        <button class="btn is-ghost" value="cancel" id="confirmCancel">Cancel</button>
+        <button class="btn is-outline" value="alt" id="confirmAlt" hidden></button>
+        <button class="btn" value="ok" id="confirmOk"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</div>
 </body>
 </html>

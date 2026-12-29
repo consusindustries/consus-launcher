@@ -19,7 +19,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.7.2", features = [] }
 
 [dependencies]
-tauri = { version = "=2.12.2", features = ["macos-private-api"] }
+# tray-icon: the menu bar (macOS) and notification area (Windows) icon;
+# Tauri's own feature, its crate already in the tree.
+tauri = { version = "=2.12.2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-opener = "=2.7.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -39,11 +41,14 @@ getrandom = "=0.4.3"
 # Both already in the tree via tauri; the clipboard for VS Code's key
 # (clipboard.rs), marked as a secret, written from Rust only.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSNotification", "NSOperation", "block2"] }
+# Already in the tree via tauri; the observer that brings the window back
+# when the app becomes active (window.rs).
+block2 = "=0.6.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
