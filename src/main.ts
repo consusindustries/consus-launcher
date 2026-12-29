@@ -313,7 +313,6 @@ async function loadSettings(): Promise<void> {
   settingsNow = s;
   $("orgName").textContent = s.org_name ?? "Consus";
   settingsHeader = s.header;
-  $("settingsFrom").textContent = s.header ?? "";
   settingsError = s.error;
   if (settingsError) lastProblem = settingsError;
   renderHomeProblem();
@@ -379,10 +378,7 @@ async function validateWithPatience(key: string): Promise<ConnectResult> {
 function renderHomeProblem(): void {
   $("homeProblem").hidden = !settingsError;
   $("keysHint").classList.toggle("muted", !!settingsError);
-  if (K.def) {
-    $("conn").classList.toggle("off", !!settingsError);
-    $("connT").textContent = settingsError ? "Connected, settings need attention" : "Connected";
-  }
+  renderConn();
   $("homeProblemT").textContent = settingsError ?? "";
   $("homeTitle").textContent = settingsError ? "Settings need attention" : "Pick a tool";
   $("homeSub").textContent = settingsError
@@ -392,17 +388,36 @@ function renderHomeProblem(): void {
       : "It opens already set up for Consus.";
 }
 
+// The panel footer's status, next to the version. All well: a green dot,
+// named only for screen readers and in its tooltip. Anything else: the
+// problem in words above it, which opens the home view, where the whole
+// message and "Copy details" are. (Offline, a gateway error and a dead key
+// have their own full screens, where the panel is not shown.)
+function renderConn(): void {
+  const label = !K.def ? "Not connected" : settingsError ? "Settings need attention" : "Connected";
+  const ok = label === "Connected";
+  const dot = $("conn");
+  dot.classList.toggle("off", !ok);
+  dot.setAttribute("aria-label", label);
+  // Where the settings came from was once a line under the org name.
+  dot.title = ok && settingsHeader ? `${label}. ${settingsHeader}.` : label;
+  const warn = $<HTMLButtonElement>("connWarn");
+  warn.hidden = !K.def || ok;
+  warn.title = settingsError ?? "";
+  warn.setAttribute("aria-label", label + ". Show details");
+  $("connWarnT").textContent = label;
+  // The words say it; the dot need not say it again to a screen reader.
+  dot.setAttribute("aria-hidden", warn.hidden ? "false" : "true");
+}
+
 function setConnected(on: boolean): void {
-  $("conn").classList.toggle("off", !on);
-  $("connT").textContent = on ? "Connected" : "Not connected";
   if (on && K.def) {
-    $("whoLine").textContent = "Signed in as " + K.def.user;
     renderKeys();
     renderHomeProblem();
     setView("home");
     void Promise.allSettled([refreshTools(), syncPolicy(true)]).then(showConnectorNotices).then(refreshCommandNote);
   } else {
-    $("whoLine").textContent = "";
+    renderConn();
     $("commandNote").hidden = true;
     notices.clear();
     errors.clear();
@@ -682,6 +697,7 @@ function wireAccount(): void {
   setPanel(railSaved);
   $("panelToggle").addEventListener("click", () => setPanel($("app").dataset.panel !== "rail"));
   $("accountBack").addEventListener("click", () => setView("home"));
+  $("connWarn").addEventListener("click", () => setView("home"));
   $("replaceKey").addEventListener("click", () => {
     $("replaceBox").hidden = false;
     $("keyActions").hidden = true;

@@ -297,12 +297,6 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 .panel-toggle:hover { background: var(--card); color: var(--fg); }
 .panel-toggle:focus-visible { outline: 2px solid var(--cream); outline-offset: 0; }
 .org { font-weight: 600; font-size: 17px; line-height: 1.3; color: var(--fg); overflow-wrap: anywhere; }
-.who-line { font-size: 13px; color: var(--fg-2); overflow-wrap: anywhere; }
-.who-line:empty, .from:empty { display: none; }
-.conn { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--fg); }
-.conn .dot { color: var(--ok); }
-.conn.off .dot { color: var(--warn); }
-.from { font-size: 13px; color: var(--fg-2); }
 
 .filter { position: relative; margin: 0 16px 8px; }
 .filter .i { position: absolute; left: 14px; top: 12px; color: var(--fg-2); pointer-events: none; }
@@ -384,7 +378,18 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 
 .panel-foot { border-top: 1px solid var(--line); padding: 8px 12px 10px; display: grid; gap: 6px; }
 .foot-row { display: flex; align-items: center; justify-content: space-between; }
-.version { font-size: 13px; color: var(--fg-2); padding-right: 8px; }
+.foot-end { display: inline-flex; align-items: center; gap: 8px; padding-right: 8px; }
+.version { font-size: 13px; color: var(--fg-2); }
+.conn-dot { color: var(--ok); }
+.conn-dot.off { color: var(--warn); }
+.foot-alert {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 10px 12px; border: 0; border-radius: var(--r-s);
+  background: var(--card); color: var(--fg); font-size: 13px; font-weight: 500; text-align: left; cursor: pointer;
+}
+.foot-alert:hover { background: rgba(228, 220, 190, .1); }
+.foot-alert:focus-visible { outline: 2px solid var(--cream); outline-offset: -2px; }
+.foot-alert .i { color: var(--warn); }
 .update {
   display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 10px 12px; border: 0; border-radius: var(--r-s);
@@ -488,5 +493,9 @@ html[data-platform="mac"] .bar { padding-left: 96px; }
 .app[data-panel="rail"] .tools { gap: 4px; align-items: center; }
 .app[data-panel="rail"] .tool { grid-template-columns: 36px; padding: 8px; width: auto; }
 .app[data-panel="rail"] .panel-foot { padding: 8px; }
-.app[data-panel="rail"] .foot-row { justify-content: center; }
+.app[data-panel="rail"] .foot-row { justify-content: center; flex-direction: column; gap: 6px; }
+.app[data-panel="rail"] .foot-end { padding: 0 0 4px; }
+/* A problem stays in view as its icon; its name is in the tooltip and label. */
+.app[data-panel="rail"] .foot-alert { justify-content: center; padding: 10px 0; }
+.app[data-panel="rail"] .foot-alert .lbl { display: none; }
 .app[data-panel="rail"] #accountBtn { padding: 0; width: 36px; justify-content: center; }

@@ -192,9 +192,6 @@
       <button class="panel-toggle" id="panelToggle" aria-controls="panel" aria-expanded="true" aria-label="Collapse the tool list" title="Collapse the tool list"><svg class="i" aria-hidden="true"><use href="#i-side"/></svg></button>
       <div class="who">
         <p class="org" id="orgName">Consus</p>
-        <p class="who-line" id="whoLine"></p>
-        <p class="conn" id="conn"><i class="dot" aria-hidden="true"></i><span id="connT">Connected</span></p>
-        <p class="from" id="settingsFrom"></p>
       </div>
 
       <div class="filter">
@@ -211,9 +208,11 @@
 
       <div class="panel-foot">
         <button class="update" id="update" hidden></button>
+        <!-- Shown only when something is wrong; all is well is just the dot. -->
+        <button class="foot-alert" id="connWarn" hidden><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span class="lbl" id="connWarnT"></span></button>
         <div class="foot-row">
           <button class="btn is-ghost sm" id="accountBtn" aria-label="Account and settings"><svg class="i"><use href="#i-user"/></svg><span class="lbl">Account</span></button>
-          <span class="version" id="version"></span>
+          <span class="foot-end"><span class="dot conn-dot off" id="conn" role="img" aria-label="Not connected" title="Not connected"></span><span class="version" id="version"></span></span>
         </div>
       </div>
     </aside>

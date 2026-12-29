@@ -192,10 +192,11 @@ every tool and the writer's error stands if someone opens one.
 
 ## Where a value came from
 
-- **Header.** Under the org name, one line: "Settings from your IT" when any field came
+- **Header.** One line: "Settings from your IT" when any field came
   from device management; "Settings from the Consus portal" when any came from the
   document and none from device management; both, joined with "and", when mixed; nothing
-  otherwise.
+  otherwise. It is the tooltip of the status dot in the panel's footer, and in the
+  diagnostics.
 - **Keys tab.** A "Settings" block listing the five values, each with "Set by your IT",
   "From the Consus portal", "Set on this computer", or "Default". A portal value shows the
   document's `updated_at` once, under the block. This is where a person, or IT on a call,
@@ -270,7 +271,7 @@ This repository is public: none of these documents, or this file, names a custom
 1. One PR, reviewed, CI green: the read, the merge, the cache, the greyed tile, the
    sources view, the documents above.
 2. Real-machine check on macOS and Windows, against the deployed gateway: sign in, see
-   "Settings from the Consus portal"; turn a tool off in the portal, refocus the launcher,
+   "Settings from the Consus portal" in the footer dot's tooltip; turn a tool off in the portal, refocus the launcher,
    the tile is gone and its settings removed; turn it back on, it returns; turn on a tool
    with no models at the level, see it greyed with its message; go offline, restart, the
    settings hold; sign out, `device-policy.json` is gone; push the settings profile, see
