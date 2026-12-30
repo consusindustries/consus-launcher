@@ -865,47 +865,39 @@ fn notice(app: &AppHandle, t: Tool, err: &str) {
     let _ = app.emit("tool-notice", json!({ "tool": key(t), "message": message }));
 }
 
-/// While a tool is running the launcher is a backdrop: the tool's window
-/// stays above it and takes clicks, and the launcher panel still works.
-fn set_backdrop(app: &AppHandle, on: bool) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_always_on_bottom(on);
-    }
-}
-
 fn ours(app: &AppHandle, t: Tool) -> Vec<Running> {
     let children = app.state::<Children>();
     let guard = children.0.lock().unwrap();
     guard.iter().filter(|r| r.tool == t).cloned().collect()
 }
 
-/// Records a started tool and watches it: once `wait` returns, the entry is
-/// dropped, the backdrop lifts if nothing else is running, and the UI hears.
-/// `wait` returns the pid the entry ended with (see follow_handoff).
-fn track(app: &AppHandle, entry: Running, wait: impl FnOnce() -> u32 + Send + 'static) {
-    track_with(app, entry, true, wait)
+/// The names of the tools this launcher started that are still open, once
+/// each, in the launcher's order: what quitting the launcher would close.
+pub fn open_tools(app: &AppHandle) -> Vec<&'static str> {
+    let children = app.state::<Children>();
+    let guard = children.0.lock().unwrap();
+    TOOLS.iter().filter(|t| guard.iter().any(|r| r.tool == **t)).map(|t| name(*t)).collect()
 }
 
-/// `track`, for a window the launcher does not place in its glass (VS
-/// Code): no backdrop, so the launcher can still come to the front over it.
-fn track_with(app: &AppHandle, entry: Running, backdrop: bool, wait: impl FnOnce() -> u32 + Send + 'static) {
+/// Records a started tool and watches it: once `wait` returns, the entry is
+/// dropped and the UI hears. `wait` returns the pid the entry ended with
+/// (see follow_handoff).
+///
+/// The launcher's own window is never pinned below other windows (it once
+/// was, while a tool ran, and then Dock, Cmd-Tab and the taskbar could not
+/// raise it). A tool is brought to the front once when it opens; clicking
+/// its tile again brings it forward again.
+fn track(app: &AppHandle, entry: Running, wait: impl FnOnce() -> u32 + Send + 'static) {
     app.state::<Children>().0.lock().unwrap().push(entry.clone());
-    if backdrop {
-        set_backdrop(app, true);
-    }
     let handle = app.clone();
     thread::spawn(move || {
         let last = wait();
-        let (remaining, same_tool) = {
+        let same_tool = {
             let children = handle.state::<Children>();
             let mut c = children.0.lock().unwrap();
             c.retain(|r| !(r.pid == last && r.terminal == entry.terminal));
-            // VS Code never sets the backdrop, so it does not hold it.
-            (c.iter().filter(|r| r.tool != Tool::VsCode).count(), c.iter().any(|r| r.tool == entry.tool))
+            c.iter().any(|r| r.tool == entry.tool)
         };
-        if remaining == 0 {
-            set_backdrop(&handle, false);
-        }
         // A tool with another window still open (a new window from its
         // tile) is still running.
         if !same_tool {

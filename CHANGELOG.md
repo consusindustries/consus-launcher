@@ -2,6 +2,15 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
+## Unreleased
+
+- The launcher's window can always be found. It is no longer pinned behind other windows while a tool runs: the Dock or taskbar icon, Cmd-Tab or Alt-Tab, and opening the app again each bring it back, and on Windows a second start brings the running launcher forward. A launched tool still comes to the front once; on macOS, click its tile to bring it forward again (on Windows, only VS Code's).
+- A menu bar (macOS) or notification area (Windows) icon: who is signed in, open the window, open a ready tool, quit.
+- Quitting asks first when it would close tools the launcher started, and names them. On macOS the close button hides the window and keeps the tools running; on Windows it offers to minimize instead.
+- A new look that matches consus.io: a solid window in every state, IBM Plex and Neutral Face, keyboard navigation (type to find a tool, arrow keys, Enter).
+- Each tool has a page saying what the launcher sets up, what it turns off, and that your own setup is left alone. Errors say what happened and offer one next step, with details to copy. Offline and gateway errors at start no longer drop you on the sign-in screen.
+- Sign out asks first and says what it removes. Settings your organization manages are shown with a lock and where they came from; Sync now reads the portal's settings at once.
+
 ## v1.11.0 (2026-12-21)
 
 - Windows, dual mode (`Mode` `dual`, or chosen in the Consus portal): the Claude and ChatGPT tiles open a Consus copy of the installed app beside the person's own, with its own folders under `%USERPROFILE%\.consus-launcher\homes`. The launcher never closes, counts or writes to the person's own app while it runs. With IT's own settings for an app on the computer, its tile says so and opens nothing. What the two still share is in SECURITY.md. Without `Mode`, nothing changes.

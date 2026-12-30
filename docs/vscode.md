@@ -133,7 +133,7 @@ stays in VS Code's own store; sign out revokes it, so it no longer works.
   `-KILL` after fifteen seconds (macOS); `taskkill /PID` (its window is asked to close, and VS Code
   ends its own helpers), then `taskkill /PID /T /F` after fifteen seconds (Windows). Never
   AppleScript, a bundle id, or a process name.
-- **Not placed in the glass.** The launcher does not go behind it, so the steps panel
+- **Not placed in the stage.** The launcher does not go behind it, so the steps panel
   stays reachable.
 
 ## The key, by the clipboard

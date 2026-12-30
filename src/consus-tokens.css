@@ -1,0 +1,95 @@
+/* Consus design tokens. One plain CSS file, no build step, shared word for
+   word by the launcher and the portal. Values come from the marketing
+   site's design system (marketing-site, src/styles/site.css). Change them
+   there first, then copy this file to both apps.
+
+   Fonts are not declared here, because each app bundles its own files:
+   declare "Neutral Face" (400 and 700), "IBM Plex Sans" (400, 500, 600)
+   and "IBM Plex Mono" (400, 500) with @font-face next to this file. The
+   stacks below fall back cleanly when a face is missing. */
+
+:root {
+  /* Brand */
+  --ink: #231B15;
+  --ink-deep: #140F0B;
+  --orange: #E6491D;
+  --orange-hover: #F05A2E;
+  --orange-text: #B93512; /* small orange text on light surfaces */
+  --beige: #E4DCBE;
+  --paper: #FBFAF7;
+  --tint: #F3EFE3; /* card fill on light surfaces */
+  --cream: #F3EDD8; /* text on dark surfaces */
+
+  /* Light surface (the default) */
+  --fg: var(--ink);
+  --fg-2: rgba(35, 27, 21, .68);
+  --line: rgba(35, 27, 21, .14);
+  --card: var(--tint);
+  --accent: var(--orange-text);
+  --focus: var(--orange);
+
+  /* Dark surface values, applied by .on-dark (below) */
+  --dark-fg: var(--cream);
+  --dark-fg-2: rgba(228, 220, 190, .72);
+  --dark-line: rgba(228, 220, 190, .18);
+  --dark-card: rgba(228, 220, 190, .06);
+  --dark-accent: #FF7A50;
+
+  /* Status: never shown by colour alone; pair with a word or an icon */
+  --ok: #5E6B2E;
+  --warn: #B07A14;
+  --danger: #9E3A24;
+  --idle: #3F6A6A;
+  --dark-ok: #A6C86A;
+  --dark-warn: #E7B25A;
+  --dark-danger: #FF7A50;
+
+  /* Shape */
+  --r: 24px; /* cards */
+  --r-s: 14px; /* small surfaces, inputs */
+  --r-pill: 999px;
+  --lw: 1.5px; /* outline strokes */
+  --hair: 1px; /* hairlines */
+
+  /* Spacing */
+  --s1: 8px;
+  --s2: 16px;
+  --s3: 24px;
+  --s4: 32px;
+  --s5: 48px;
+  --s6: 64px;
+  --s7: 96px;
+
+  /* Type */
+  --head: "Neutral Face", "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --label-size: 12px;
+  --label-track: .09em;
+
+  /* Motion */
+  --ease: cubic-bezier(.22, .61, .24, 1);
+  --dur: .18s;
+
+  /* Floating layers only (dialogs, menus); cards are flat */
+  --shadow-float: 0 0 0 1px rgba(35, 27, 21, .14), 0 24px 48px -24px rgba(35, 27, 21, .45);
+}
+
+/* A dark surface: anything inside picks up the dark values. */
+.on-dark {
+  --fg: var(--dark-fg);
+  --fg-2: var(--dark-fg-2);
+  --line: var(--dark-line);
+  --card: var(--dark-card);
+  --accent: var(--dark-accent);
+  --focus: var(--cream);
+  --ok: var(--dark-ok);
+  --warn: var(--dark-warn);
+  --danger: var(--dark-danger);
+  background: var(--ink);
+  color: var(--fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur: 0s; }
+}

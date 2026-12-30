@@ -12,7 +12,11 @@ logos (src/assets/logo/ and src-tauri/icons/).
 Third-party material:
 - The Pi logo (src-tauri/assets/pi.svg) is the mark of the Pi project (pi.dev)
   and is used only to identify the Pi tool.
-- JetBrains Mono (src/assets/fonts/) is licensed under the SIL Open Font License
-  1.1; see src/assets/fonts/OFL-JetBrainsMono.txt.
+- IBM Plex Sans and IBM Plex Mono (src/assets/fonts/plex/), Copyright 2017 IBM
+  Corp., are licensed under the SIL Open Font License 1.1; see
+  src/assets/fonts/plex/OFL-IBMPlex.txt.
+- Neutral Face (src/assets/fonts/neutral-face/), (c) Vadym Aksieiev, SIL Open
+  Font License 1.1 per the font's embedded licence field. The interface falls
+  back to IBM Plex Sans if this folder is removed.
 - Other tools' icons are read from those apps on the user's machine at runtime
   and are not distributed with this software.

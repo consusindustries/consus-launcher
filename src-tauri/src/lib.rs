@@ -16,6 +16,7 @@ mod settings;
 mod signin;
 mod tools;
 mod vscode;
+mod window;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -59,11 +60,29 @@ pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|a| a == tools::command::WIN_FLAG) {
         std::process::exit(tools::command::main_win());
     }
-    tauri::Builder::default()
+    // Opened again while running: the running launcher's window comes
+    // forward instead of a second launcher starting.
+    #[cfg(windows)]
+    if window::hand_off_to_running() {
+        return;
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(window::app_menu);
+    builder
         .plugin(tauri_plugin_opener::init())
+        .on_menu_event(|app, e| window::on_menu_event(app, e.id().as_ref()))
+        .on_window_event(window::on_window_event)
         .manage(tools::Children(Mutex::new(Vec::new())))
         .manage(signin::Pending(Mutex::new(None)))
         .setup(|app| {
+            if let Err(e) = window::add_tray(app.handle()) {
+                eprintln!("tray icon: {e}");
+            }
+            #[cfg(target_os = "macos")]
+            window::show_on_activate(app.handle());
+            #[cfg(target_os = "macos")]
+            window::hide_after_full_screen(app.handle());
             // Before anything reads the settings, so the startup removal
             // below already sees the org's last document.
             if let Ok(dir) = app.path().app_config_dir() {
@@ -105,13 +124,19 @@ pub fn run() {
             tools::consus_command_status,
             tools::remove_tool_configs,
             tools::vscode::vscode_copy_key,
+            window::quit_launcher,
+            window::set_tray,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // macOS: a click on the Dock icon, or opening the app again.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => window::show_main(app),
+            tauri::RunEvent::Exit => {
                 tools::terminate_children(app);
                 clipboard::clear_pending();
             }
+            _ => {}
         });
 }

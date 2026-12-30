@@ -999,6 +999,9 @@ pub struct Values {
     /// name and host ("issues (mcp.example.com)"), or the Claude Desktop
     /// server one names ("Microsoft 365 (microsoft365)").
     pub connectors: Vec<String>,
+    /// The same, for each tool the launcher writes them to, by the tool's
+    /// launcher key ("desktop"). A tool not named gets none.
+    pub tool_connectors: std::collections::BTreeMap<&'static str, Vec<String>>,
     /// The org's model order, or None for each tool's own.
     pub models: Option<ModelChoice>,
 }
@@ -1027,6 +1030,27 @@ fn header(s: &Sources) -> Option<String> {
     }
 }
 
+/// The servers each tool's writer adds, as `Values::connectors` names them,
+/// by launcher key. The same rules as the writers: Claude Desktop
+/// (config.rs) and Claude Code (claude_code.rs) take the built-in ones they
+/// have an entry for and the org's own with a blob for them; Codex and
+/// ChatGPT (chatgpt.rs) take the org's own remote ones.
+fn tool_connectors(t: &crate::models::Target) -> std::collections::BTreeMap<&'static str, Vec<String>> {
+    use crate::custom::{Client, Remote};
+    let policy = crate::policy::policy();
+    let shown = |c: &crate::models::CustomServer| format!("{} ({})", c.name, c.shown());
+    let claude = |id: &str, client: Client| -> Vec<String> {
+        t.connectors
+            .iter()
+            .filter(|c| policy.connector_entry(c, id).is_some())
+            .map(|c| policy.connector_name(&c.kind).to_string())
+            .chain(t.custom.iter().filter(|c| c.blob(client).is_some()).map(shown))
+            .collect()
+    };
+    let remote: Vec<String> = t.custom.iter().filter(|c| Remote::of(c).is_some()).map(shown).collect();
+    std::collections::BTreeMap::from([("desktop", claude("claude-desktop", Client::Desktop)), ("code", claude("claude-code", Client::Code)), ("codex", remote.clone()), ("chatgpt", remote)])
+}
+
 impl Loaded {
     fn view(&self) -> SettingsView {
         let ok = self.settings.as_ref().ok();
@@ -1047,6 +1071,7 @@ impl Loaded {
                     .map(|c| crate::policy::policy().connector_name(&c.kind).to_string())
                     .chain(s.target.custom.iter().map(|c| format!("{} ({})", c.name, c.shown())))
                     .collect(),
+                tool_connectors: tool_connectors(&s.target),
                 models: s.target.models.clone(),
             }),
             portal_updated_at: self.doc.as_ref().and_then(|c| c.document.get("updated_at")?.as_str().map(String::from)),
@@ -1147,6 +1172,21 @@ mod tests {
         assert_eq!(t.custom.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["issues"]);
         assert_eq!(l.sources.connectors, Source::Portal, "one source for both kinds");
         assert_eq!(l.view().values.unwrap().connectors, ["Slack", "issues (mcp.example.com)"]);
+    }
+
+    #[test]
+    fn each_tool_lists_only_the_servers_its_writer_adds() {
+        let doc = json!({ "connectors": [
+            { "kind": "slack", "client_id": "1234567.7654321" },
+            { "kind": "custom", "name": "issues", "claude_code": { "type": "http", "url": "https://mcp.example.com/mcp" } },
+            { "kind": "custom", "name": "Microsoft 365", "claude_desktop": { "server": "microsoft365", "tenantId": "t" } }
+        ] });
+        let by = loaded(Raw::default(), Raw::default(), Some(doc), DEFAULT_ENDPOINT).view().values.unwrap().tool_connectors;
+        assert_eq!(by["desktop"], ["Slack", "Microsoft 365 (microsoft365)"]);
+        assert_eq!(by["code"], ["Slack", "issues (mcp.example.com)"]);
+        assert_eq!(by["codex"], ["issues (mcp.example.com)"], "no Slack entry for Codex, and no Claude Desktop server");
+        assert_eq!(by["chatgpt"], by["codex"]);
+        assert!(!by.contains_key("pi"));
     }
 
     #[test]

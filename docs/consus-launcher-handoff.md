@@ -15,7 +15,7 @@ How it fits with the rest of Consus: the **gateway** (`api.consus.io`) enforces 
 ## 2. Decisions
 
 Original decisions (2026-09-21), still in force:
-- **App, not a daemon.** No tray process, no background service, nothing resident.
+- **App, not a daemon.** No background service, nothing resident after quit. A tray/menu bar icon was allowed on 2026-12-28 as a companion to the window (never the only way back); autostart and a global hotkey are still not approved.
 - **Consus enforces nothing on the machine.** The launcher does not watch, reset, or block configs. Enforcement is the gateway's job.
 - **Consus installs nothing third-party.** A tool that is not installed links to its vendor.
 - **Paste-a-key onboarding.** The user creates a key at portal.consus.io and pastes it. The launcher validates it with `GET /v1/models`. Superseded as the default on 2026-10-26: sign in with SSO through the portal's CLI-login protocol (`signin.rs`); paste stays as the fallback for orgs without SSO.
@@ -66,7 +66,7 @@ README.md  SECURITY.md  CONTRIBUTING.md  NOTICE  LICENSE
 
 ## 4. Stack
 
-- **Tauri 2** (Rust core, system webview), frameless transparent window (`macOSPrivateApi`).
+- **Tauri 2** (Rust core, system webview). A solid window: on macOS the native window buttons over the app's own bar (`titleBarStyle: Overlay`), on Windows the native title bar. Window behaviour (close, quit, reopen, tray, second start) is in `src-tauri/src/window.rs`.
 - **Frontend:** plain HTML, CSS, TypeScript.
 - **Crates:** `tauri`, `tauri-plugin-opener` (opens links in the browser), `serde`, `serde_json`, `keyring` (keychain), `reqwest` (the one API call), `toml_edit` (merging TOML configs), `base64`.
 - **No settings file of its own and no updater.** The launcher keeps its key-helper links, `signin.json`, and the last org settings from the portal (`device-policy.json`) in `~/Library/Application Support/io.consus.launcher/`, and an icon cache in `~/Library/Caches/io.consus.launcher/`; SECURITY.md lists every file it writes.
@@ -74,7 +74,7 @@ README.md  SECURITY.md  CONTRIBUTING.md  NOTICE  LICENSE
 
 ## 5. Screens and behavior
 
-- **Window:** frameless and resizable. Left is transparent glass; right is a 300px panel.
+- **Window:** resizable, solid. Left is the stage (sign-in, home, a tool's details, account; on macOS a launched tool is placed over it); right is a 340px dark panel with who is signed in, the organization, and the tool list. Design tokens in `src/consus-tokens.css`, shared with the portal; preview every screen in a browser with `npm run dev` and `/preview.html?s=home` (`src/preview.ts`).
 - **First run:** "Connect to Consus": open the portal, create a key, paste it. Connect calls `GET /v1/models`; on success the key goes into the keychain.
 - **Open tab:** one tile per tool with its real icon. States: Open, Running, Get it (not installed, links to the vendor).
 - **Keys tab:** the key's last four characters, model count, Replace, and "Sign out and remove keys" (deletes the keychain entry and removes the settings the launcher wrote from every tool).
@@ -104,7 +104,7 @@ Each template, or the module that embeds it, records the doc it was checked agai
 ## 8. Non-goals
 - No local proxy. No TLS interception ever.
 - No enforcement, watching, or config repair.
-- No tray icon, autostart, or background process.
+- No autostart or background process. (The tray icon is a companion of the open app; see section 2.)
 - No local database.
 - No network calls beyond the Consus hosts. No analytics, telemetry, or crash reporting.
 

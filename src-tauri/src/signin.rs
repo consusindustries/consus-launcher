@@ -419,11 +419,11 @@ pub async fn revoke_key(app: AppHandle) -> Revoked {
     let Some(key) = crate::keychain::get_key() else {
         remove_meta(&app);
         crate::settings::forget();
-        return Revoked { revoked: true, message: "Signed out.".into() };
+        return Revoked { revoked: true, message: "You're signed out.".into() };
     };
     let which = if meta.label.is_empty() { String::new() } else { format!(" ({})", meta.label) };
     let outcome = match self_revoke(&key).await {
-        Ok(true) => Revoked { revoked: true, message: "Signed out. This computer's key is revoked.".into() },
+        Ok(true) => Revoked { revoked: true, message: "You're signed out.".into() },
         Ok(false) => Revoked {
             revoked: false,
             message: format!("Signed out on this computer. This key{which} can only be revoked in the Consus portal; do that if you are done with it."),

@@ -26,7 +26,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 use super::terminal::VSCODE_SCRUB;
-use super::{key, ours, track_with, Running, Tool};
+use super::{key, ours, track, Running, Tool};
 use crate::models::Target;
 
 /// The oldest VS Code the four "Update API Key" steps were checked on
@@ -178,7 +178,7 @@ pub fn launch(app: AppHandle, models: &Value, target: &Target) -> Result<(), Str
 
     let mut child = command(&install.bin, &home, new.then_some(work.as_path())).spawn().map_err(|e| format!("VS Code: {e}"))?;
     let pid = child.id();
-    track_with(&app, Running { tool: Tool::VsCode, pid, terminal: None, copy: false }, false, move || {
+    track(&app, Running { tool: Tool::VsCode, pid, terminal: None, copy: false }, move || {
         let _ = child.wait();
         pid
     });

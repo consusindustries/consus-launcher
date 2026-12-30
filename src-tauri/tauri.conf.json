@@ -19,11 +19,18 @@
         "height": 760,
         "minWidth": 860,
         "minHeight": 560,
-        "decorations": false,
-        "transparent": true,
-        "shadow": true,
+        "decorations": true,
+        "transparent": false,
         "resizable": true,
-        "maximizable": true
+        "maximizable": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 20,
+          "y": 24
+        },
+        "backgroundColor": "#231B15",
+        "theme": "Dark"
       }
     ],
     "security": {

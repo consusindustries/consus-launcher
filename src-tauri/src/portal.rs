@@ -138,19 +138,24 @@ async fn fetch_device_policy(key: &str, endpoint: &str, etag: Option<&str>, limi
     outcome(status, etag, body.as_ref())
 }
 
-/// Reads the org's document with `key` and applies it. Whether the settings
-/// changed, so the UI knows to reload. A tool the new settings turn off
-/// loses the settings the launcher wrote for it, as at startup.
+/// Reads the org's document with `key` and applies it. Ok is whether the
+/// settings changed, so the UI knows to reload; Err is a read that failed
+/// (the cached copy stays in use), so the UI does not say it is up to date.
+/// The reason goes to the log, not the page. A tool the new settings turn
+/// off loses the settings the launcher wrote for it, as at startup.
 #[tauri::command]
-pub async fn sync_device_policy(app: AppHandle, key: String) -> bool {
+pub async fn sync_device_policy(app: AppHandle, key: String) -> Result<bool, String> {
     let (changed, error) = refresh_device_policy(&key, None).await;
-    if let Some(e) = error {
-        eprintln!("{e}");
-    }
     if changed {
         std::thread::spawn(move || crate::tools::remove_turned_off(&app));
     }
-    changed
+    match error {
+        Some(e) => {
+            eprintln!("{e}");
+            Err("The Consus portal could not be reached.".into())
+        }
+        None => Ok(changed),
+    }
 }
 
 /// sync_device_policy's read, for the launcher and the `consus` command:
