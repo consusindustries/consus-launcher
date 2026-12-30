@@ -91,6 +91,7 @@ A Store app cannot be copied out and run (ChatGPT is one; Claude can be one or a
 - The program itself: an update of the installed app applies to the copy too.
 - Links: `claude://` and `codex://` go to the app Windows registered for the package; the Claude copy sets `disableDeepLinkRegistration`.
 - Credential Manager items, taskbar grouping, startup and notification settings that Windows keeps per package.
+- The ChatGPT copy's log files, the app preferences Windows keeps per package, and the cache of runtime files the app downloads. The copy writes its logs beside the person's own and takes part in the app's cleanup of old ones. Chats and the Consus settings stay in the copy's own `CODEX_HOME`.
 - The Claude copy's agent sees the copy's `APPDATA` and `LOCALAPPDATA`, so tools it runs that keep settings there (npm, some credential helpers) do not see the person's.
 
 **Builds**
