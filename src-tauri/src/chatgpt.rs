@@ -92,8 +92,28 @@ fn config_path(home: &Path) -> PathBuf {
     home.join(".codex/config.toml")
 }
 
-fn template() -> DocumentMut {
-    crate::policy::policy().chatgpt_toml().parse().expect("the policy document's TOML is valid")
+/// The template's one line for Windows only, under [features]: OpenAI's newer
+/// Windows sandbox. Anywhere else Codex only warns about it at each start.
+const PREFER_MXC: &str = "prefer_mxc";
+
+/// The template as this system gets it: without PREFER_MXC off Windows.
+fn template(windows: bool) -> DocumentMut {
+    let mut doc: DocumentMut = crate::policy::policy().chatgpt_toml().parse().expect("the policy document's TOML is valid");
+    if !windows {
+        drop_prefer_mxc(&mut doc);
+    }
+    doc
+}
+
+/// Removes `prefer_mxc = true`, which launcher 1.11.0 wrote on every system.
+/// A person's own `true` looks the same and goes too; any other value is
+/// theirs and stays.
+fn drop_prefer_mxc(doc: &mut DocumentMut) {
+    if let Some(features) = doc.get_mut("features").and_then(Item::as_table_like_mut) {
+        if features.get(PREFER_MXC).and_then(Item::as_bool) == Some(true) {
+            features.remove(PREFER_MXC);
+        }
+    }
 }
 
 /// Replaces a key's value in place so the key keeps its position and the
@@ -225,6 +245,10 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target, catalog: Optio
 /// the config.toml at `path`; with `helper`, the provider also runs it for
 /// the key.
 pub fn write_config_at(path: &Path, models_json: &Value, extra: &Table, t: &Target, helper: Option<&Path>) -> Result<(), String> {
+    write_config_on(cfg!(windows), path, models_json, extra, t, helper)
+}
+
+fn write_config_on(windows: bool, path: &Path, models_json: &Value, extra: &Table, t: &Target, helper: Option<&Path>) -> Result<(), String> {
     let model = start_model(models_json, t).ok_or_else(|| no_models_message(t))?;
 
     if let Some(dir) = path.parent() {
@@ -235,7 +259,11 @@ pub fn write_config_at(path: &Path, models_json: &Value, extra: &Table, t: &Targ
         .parse()
         .map_err(|e| format!("{}: {e}", path.display()))?;
 
-    merge_into(doc.as_table_mut(), template().as_table(), "")?;
+    // Merging never deletes, so what 1.11.0 wrote is taken out here.
+    if !windows {
+        drop_prefer_mxc(&mut doc);
+    }
+    merge_into(doc.as_table_mut(), template(windows).as_table(), "")?;
     merge_into(doc.as_table_mut(), extra, "")?;
     set_leaf(doc.as_table_mut(), "model", value(model));
     // The agent's commands reach the network only when the org turned web
@@ -463,6 +491,10 @@ fn launcher_wrote(doc: &DocumentMut) -> bool {
 /// names in a user's own Codex config are theirs. The launcher's servers are
 /// removed by write_connectors, before this.
 pub fn remove_config_at(path: &Path, extra: &Table) -> Result<(), String> {
+    remove_config_on(cfg!(windows), path, extra)
+}
+
+fn remove_config_on(windows: bool, path: &Path, extra: &Table) -> Result<(), String> {
     let Ok(existing) = fs::read_to_string(path) else {
         return Ok(());
     };
@@ -481,7 +513,10 @@ pub fn remove_config_at(path: &Path, extra: &Table) -> Result<(), String> {
     {
         consus.remove("auth");
     }
-    strip_from(doc.as_table_mut(), template().as_table());
+    if !windows {
+        drop_prefer_mxc(&mut doc);
+    }
+    strip_from(doc.as_table_mut(), template(windows).as_table());
     strip_from(doc.as_table_mut(), extra);
     doc.as_table_mut().remove("model");
     if doc.as_table().is_empty() {
@@ -773,6 +808,71 @@ followUpQueueMode = "steer"
             assert!(out.contains(kept), "{kept} should survive");
         }
         assert!(!out.contains("computer_use"), "template key inside a shared table is removed");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The config.toml written for one system over `before`.
+    fn written_on(windows: bool, path: &Path, before: &str, extra: &Table) -> String {
+        fs::write(path, before).unwrap();
+        write_config_on(windows, path, &serde_json::from_str(MODELS).unwrap(), extra, &Target::default(), Some(helper())).unwrap();
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn the_windows_sandbox_line_is_written_on_windows_only() {
+        let home = temp_home("mxc");
+        // The call the launcher makes, on the system this test runs on.
+        write_config(&home, &serde_json::from_str(MODELS).unwrap(), &Target::default(), None, helper()).unwrap();
+        let out = fs::read_to_string(config_path(&home)).unwrap();
+        assert_eq!(out.contains("prefer_mxc = true"), cfg!(windows), "{out}");
+
+        // Both systems, for ~/.codex and for the Consus copy: that line is the
+        // only difference.
+        let path = config_path(&home);
+        for extra in [extra(None), copy_extra(None, Path::new("/Users/x/Consus/ChatGPT"))] {
+            for before in ["", EXISTING] {
+                let win = written_on(true, &path, before, &extra);
+                assert_eq!(win.matches("prefer_mxc = true\n").count(), 1, "{win}");
+                assert_eq!(written_on(false, &path, before, &extra), win.replace("prefer_mxc = true\n", ""));
+            }
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn off_windows_the_line_1_11_0_wrote_goes_at_the_next_launch_or_sign_out() {
+        let home = temp_home("mxc-upgrade");
+        let path = config_path(&home);
+        for before in ["", EXISTING] {
+            // Writing as Windows does is what 1.11.0 did on every system.
+            let old = written_on(true, &path, before, &extra(None));
+            assert_eq!(written_on(false, &path, &old, &extra(None)), written_on(false, &path, before, &extra(None)));
+
+            fs::write(&path, &old).unwrap();
+            remove_config_on(false, &path, &extra(None)).unwrap();
+            match before {
+                "" => assert!(!path.exists(), "no empty [features] left behind"),
+                _ => {
+                    let left = fs::read_to_string(&path).unwrap();
+                    assert!(!left.contains("prefer_mxc") && left.contains("custom_flag = true"), "{left}");
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn off_windows_a_persons_own_false_stays() {
+        let home = temp_home("mxc-own");
+        let path = config_path(&home);
+        let theirs = "[features]\nprefer_mxc = false\n";
+        assert!(written_on(false, &path, theirs, &extra(None)).contains("prefer_mxc = false"));
+        remove_config_on(false, &path, &extra(None)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+        // On Windows the launcher's value wins, as before.
+        assert!(written_on(true, &path, theirs, &extra(None)).contains("prefer_mxc = true"));
+        remove_config_on(true, &path, &extra(None)).unwrap();
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(&home);
     }
 
