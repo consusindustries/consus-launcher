@@ -1,10 +1,6 @@
 # Changelog
 
-What changed in each release. Each release's GitHub page shows its section.
-
-## v1.13.0 (2026-12-30)
-
-- Your organization's label (`Label`, or set in the Consus portal; for example "ITAR Allowed, No CUI") is shown in the tools the launcher sets up: as Claude Desktop's banner, as the provider's name in ChatGPT and Codex and under each model in their model picker, as OpenCode's and Cline's provider name, as a status line under Claude Code's prompt, as a line in Pi's footer, and at the start of the window title in the launcher's VS Code (re-applied at each launch, not a lock; a title of your own that it replaces comes back when the label goes). 1 to 60 letters, digits, spaces and `. , : _ / -`, starting with a letter or a digit. From device management an invalid label is an error, as any invalid setting there; from the portal it is ignored. VS Code's model group keeps the name "Consus Gateway". A new, changed or removed label shows the next time each app is opened from the launcher, since that is when the launcher rewrites the app's settings; sign out and turning a tool off also take out what the label added. Without a label every tool's settings and command line are exactly as before. The Account view lists it with the other settings.
+What changed in each release up to v1.12.0. Later releases are described on their [GitHub pages](https://github.com/consusindustries/consus-launcher/releases), from the notes in [`changes/`](changes/README.md).
 
 ## v1.12.0 (2026-12-29)
 

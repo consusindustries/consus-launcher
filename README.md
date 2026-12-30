@@ -162,7 +162,7 @@ On first use, macOS asks for:
 ## Updating
 
 - **Machines IT manages:** push the new `.pkg` or `.msi` the way the first one went out. The launcher reads its settings each time it starts and rewrites a tool's settings the next time it opens it, so nothing else needs to change.
-- **Installed yourself:** the launcher says when a newer version is out (see [CHANGELOG.md](CHANGELOG.md) for what changed). Run the Terminal installer again, or download the new `.dmg`, `.pkg`, or `.msi` from [Releases](https://github.com/consusindustries/consus-launcher/releases). Your key stays in the keychain.
+- **Installed yourself:** the launcher says when a newer version is out (its [release page](https://github.com/consusindustries/consus-launcher/releases) says what changed). Run the Terminal installer again, or download the new `.dmg`, `.pkg`, or `.msi` from [Releases](https://github.com/consusindustries/consus-launcher/releases). Your key stays in the keychain.
 
 The launcher never updates itself.
 
@@ -209,14 +209,17 @@ Release builds are made only in GitHub Actions ([`release.yml`](.github/workflow
 - `consus-launcher-connector-cases-<version>.json` and `consus-launcher-model-choice-cases-<version>.json`: the test cases the gateway, the Consus portal and the launcher share for custom connectors and the model order
 - `SHA256SUMS.txt`
 
-Signing and notarization run in that same workflow. The signing secrets live in the repository's `release` environment, which only version tags and `main` can use and which waits for a Consus maintainer to approve each run; the secret names are listed at the top of `release.yml`. Run the workflow by hand (Actions, Release, Run workflow) to try signing before tagging.
+Every merge to `main` compiles the app once, without secrets, and a release signs that exact build. Signing and notarization run in the same workflow. The signing secrets live in the repository's `release` environment, which only version tags and `main` can use and which waits for a Consus maintainer to approve each run; the secret names are listed at the top of `release.yml`.
 
 To cut a release:
 
-1. Set the new version with `npm version --no-git-tag-version <version>` (updates `package.json` and `package-lock.json`), then in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `launcher` in `policy/launcher-policy.json`. Commit it with the updated `Cargo.lock`. The workflow refuses to build if any of the five differ.
-2. Tag the commit `v<version>` and push the tag. Only maintainers can push version tags.
-3. Approve the run when GitHub asks (Actions, the Release run, Review deployments).
-4. The workflow drafts a GitHub Release with the files above. Review it, then publish.
+1. Actions, Release, **Run workflow**, on `main`. Leave the version empty for the next minor version, or type one (such as `1.12.1`).
+2. Approve the run when GitHub asks (Review deployments).
+3. The workflow signs the installers and drafts a GitHub Release with the files above and the notes from [`changes/`](changes/README.md). Review it, then publish. Publishing creates the `v<version>` tag.
+
+To try signing without a release, turn off "Draft the GitHub Release" in step 1; the signed installers are kept as the run's artifacts. To release a commit that is not the newest on `main`, or without the button, push a `v<version>` tag on it (only maintainers can): the workflow compiles, signs and drafts in one run.
+
+Nobody edits the version by hand. The source carries `0.0.0`, and the workflow writes the release's version in before it compiles (`scripts/version.mjs`), so a release's tag shows `0.0.0` too. The policy document attached to each release carries its real version. To build a release from source, check out its tag and run `node scripts/version.mjs set <version>` first.
 
 ## License
 
