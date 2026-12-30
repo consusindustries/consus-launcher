@@ -86,14 +86,13 @@ fn write_mark(home: &Path, mark: Map<String, Value>) -> Result<(), String> {
     }
 }
 
-/// Whether `v` is a title the launcher wrote: the one in its record, else
-/// anything before TITLE_REST that holds no `$`, `{` or `}` (no label can,
-/// so the split is unambiguous). The fallback does not use valid_label, so
-/// a title written under a looser check is still found after a tighter one.
+/// Whether `v` is a title the launcher wrote: exactly the one in its record,
+/// which is written before the title is. Nothing is guessed from a title's
+/// shape, so a person's own title is never taken for the launcher's, even
+/// one that ends the way the launcher's does.
 fn is_our_title(v: &Value, mark: &Map<String, Value>) -> bool {
     let Some(t) = v.as_str() else { return false };
     mark.get("title").and_then(Value::as_str) == Some(t)
-        || t.strip_suffix(TITLE_REST).is_some_and(|l| !l.trim().is_empty() && !l.contains(['$', '{', '}']))
 }
 
 /// Sets the title for the org's label, or with none puts back what the
@@ -606,18 +605,59 @@ mod tests {
     }
 
     #[test]
-    fn the_launchers_title_is_found_by_its_record_even_if_the_check_tightens() {
-        // A title in the record is ours whatever the label held; without a
-        // record the shape decides, without valid_label.
+    fn the_launchers_title_is_the_one_in_its_record_and_no_other() {
+        // A title in the record is ours whatever the label held; nothing
+        // else is, whatever its shape.
         let odd = "Label!${separator}${rootName}${separator}${activeEditorShort}";
         let mut mark = Map::new();
         mark.insert("title".into(), json!("anything"));
         assert!(is_our_title(&json!("anything"), &mark));
-        assert!(is_our_title(&json!(odd), &Map::new()));
+        assert!(!is_our_title(&json!(odd), &mark), "not the recorded one");
+        assert!(!is_our_title(&json!(odd), &Map::new()), "no record: never ours");
+        assert!(!is_our_title(&json!(title("ITAR Allowed, No CUI")), &Map::new()));
         let mut doc = Map::new();
         doc.insert(TITLE_KEY.into(), json!("anything"));
         assert!(set_title(&mut doc, None, &mark).is_empty());
         assert!(doc.is_empty());
+    }
+
+    #[test]
+    fn a_persons_title_shaped_like_the_launchers_is_theirs() {
+        let home = temp_home("own-title-shape");
+        fs::create_dir_all(user_dir(&home)).unwrap();
+        let spath = settings_path(&home);
+        let labelled = Target { label: Some("ITAR Allowed".into()), ..Target::default() };
+
+        // No label ever set: a title of the person's own that ends the way
+        // the launcher's does stays through a launch and through sign out.
+        let own = "Work${separator}${rootName}${separator}${activeEditorShort}";
+        fs::write(&spath, json!({ TITLE_KEY: own }).to_string()).unwrap();
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], own, "no label: the person's title stays");
+        assert!(!marker_path(&home).exists());
+        remove_config(&home).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], own, "and survives sign out");
+
+        // A label replaces it and remembers it; without the label it is back.
+        write_config(&home, &models(), &labelled).unwrap();
+        assert_eq!(read_mark(&home)["previous"], own);
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], own);
+
+        // With a label set, the person edits only the front of the
+        // launcher's title: the next launch remembers their edit before
+        // writing the label over it, and removing the label puts it back.
+        write_config(&home, &models(), &labelled).unwrap();
+        let edited = "My project${separator}${rootName}${separator}${activeEditorShort}";
+        let mut s = read(&spath).as_object().cloned().unwrap();
+        s.insert(TITLE_KEY.into(), json!(edited));
+        fs::write(&spath, Value::Object(s).to_string()).unwrap();
+        write_config(&home, &models(), &labelled).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], title("ITAR Allowed"));
+        assert_eq!(read_mark(&home)["previous"], edited, "their edit is remembered, not lost");
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], edited);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -626,11 +666,6 @@ mod tests {
         let allowed: String = ('\u{0}'..='\u{7f}').filter(|c| models::valid_label(&format!("a{c}"))).collect();
         assert!(!allowed.contains(['$', '{', '}']), "{allowed}");
         assert!(!models::valid_label("${rootName}") && !models::valid_label("a$b"));
-        let none = Map::new();
-        assert!(is_our_title(&json!(title("ITAR Allowed, No CUI")), &none));
-        assert!(!is_our_title(&json!(TITLE_REST), &none), "no label in front");
-        assert!(!is_our_title(&json!("${dirty}${separator}${rootName}${separator}${activeEditorShort}"), &none), "a person's own variables");
-        assert!(!is_our_title(&json!("${activeEditorShort}"), &none));
     }
 
     #[test]

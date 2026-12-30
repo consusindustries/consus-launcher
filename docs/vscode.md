@@ -90,11 +90,13 @@ All under `~/.vscode-consus-gateway/data/User/` (`%USERPROFILE%` on Windows):
   - `window.title`, only while the org has a label (`Label`): the label, then
     `${separator}${rootName}${separator}${activeEditorShort}` written literally (a label
     cannot hold `$`, `{` or `}`). Checked on macOS, VS Code 1.147: the command center shows
-    "ITAR Allowed, No CUI — my-project — README.md"; not yet seen on Windows. It replaces
+    "ITAR Allowed, No CUI — my-project — README.md"; on Windows 11 the title bar reads
+    "ITAR Allowed, No CUI - Consus". It replaces
     a title of the person's own while a label is set, after keeping it in the launcher's
     record (`~/.vscode-consus-gateway/.consus-launcher.json`), and puts it back when the
     label goes, at sign out, or when VS Code is turned off; with none, it removes only a
-    title it wrote, so VS Code's default applies. A changed or removed label shows the next
+    title it wrote, so VS Code's default applies. It knows its own title only by that
+    record, never by how a title looks, so a title of the person's own is never removed. A changed or removed label shows the next
     time VS Code is opened from the launcher. It is re-applied at each launch, not locked:
     device management cannot pin it.
 
