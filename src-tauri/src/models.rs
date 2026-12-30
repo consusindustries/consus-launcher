@@ -32,6 +32,11 @@ pub struct Target {
     /// The MCP servers the org wrote itself (`custom` connectors), each
     /// already checked (custom.rs).
     pub custom: Vec<CustomServer>,
+    /// The org's label ("ITAR Allowed, No CUI"; the Label setting, its
+    /// device policy's `label`), already checked (settings::label_of). Shown
+    /// in place of the fixed text where a tool shows a person which provider
+    /// it runs on; None leaves every tool's text as it was.
+    pub label: Option<String>,
 }
 
 /// One MCP server the org wrote itself: its name and the blob each Claude
@@ -76,11 +81,31 @@ impl Default for Target {
             connectors: Vec::new(),
             models: None,
             custom: Vec::new(),
+            label: None,
         }
     }
 }
 
+/// What a tool names the Consus provider with no label set: ChatGPT's and
+/// Codex's `[model_providers.consus] name` (the policy document's TOML), the
+/// description under each model in their picker, and OpenCode's provider.
+pub const PROVIDER_NAME: &str = "Consus Gateway";
+
 impl Target {
+    /// The org's label, else `default`: the text a person sees where a tool
+    /// names the provider or shows a banner.
+    pub fn label_or<'a>(&'a self, default: &'a str) -> &'a str {
+        self.label.as_deref().unwrap_or(default)
+    }
+
+    /// The org's label, only when it is in valid_label's shape: for writers
+    /// that put it into a command or a script (Claude Code's status line,
+    /// Pi's extension), where one that slipped past settings::label_of must
+    /// count as no label.
+    pub fn checked_label(&self) -> Option<&str> {
+        self.label.as_deref().filter(|l| valid_label(l))
+    }
+
     /// The OpenAI-compatible root: "<endpoint>/v1".
     pub fn v1(&self) -> String {
         format!("{}/v1", self.endpoint)
@@ -100,6 +125,22 @@ fn level_tag(part: &str) -> String {
         "fedramp-high" => "FedRAMP High".into(),
         other => other.to_uppercase(),
     }
+}
+
+/// The longest label, in characters, after trimming.
+pub const LABEL_MAX: usize = 60;
+
+/// A label in the gateway's shape, `^[A-Za-z0-9][A-Za-z0-9 .,:_/-]{0,59}$`:
+/// 1 to LABEL_MAX characters, the first a letter or a digit, the rest each a
+/// letter, a digit, a space or one of . , : _ / -. So no quote, backslash,
+/// `$`, `{` or `}`: a label goes into config files as is, and into VS Code's
+/// window.title beside its variables. And no leading `-`, so a label is
+/// never read as a command-line option.
+pub fn valid_label(l: &str) -> bool {
+    let n = l.chars().count();
+    (1..=LABEL_MAX).contains(&n)
+        && l.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && l.chars().all(|c| c.is_ascii_alphanumeric() || " .,:_/-".contains(c))
 }
 
 /// A compliance level the gateway knows: FedRAMP low, moderate, or high, or

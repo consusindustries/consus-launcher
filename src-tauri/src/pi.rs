@@ -180,6 +180,62 @@ pub fn write_config(home: &Path, helper: &Path, models_json: &Value, t: &Target)
     write_object(&spath, sdoc)
 }
 
+/// The extension that shows the org's label in Pi's footer. Pi has no
+/// setting for such a line, so the launcher writes this one-file extension
+/// (Pi 0.84.1, docs/extensions.md: a default-exported function; on
+/// `session_start`, which also follows /new, /resume and /reload,
+/// `ctx.ui.setStatus` sets a footer line) and starts Pi with `-e <path>`,
+/// which `--no-extensions` does not stop. It lives in the launcher's own
+/// folder beside Pi's key helper, not in Pi's profile, where Pi would
+/// load it again on its own. Checked on macOS, Pi 0.84.1: a line at the
+/// bottom of the footer.
+pub const LABEL_EXTENSION: &str = "pi-label-extension.js";
+/// The key the extension's footer line has in Pi.
+const STATUS_KEY: &str = "consus-label";
+
+fn label_extension_path(dir: &Path) -> PathBuf {
+    dir.join(LABEL_EXTENSION)
+}
+
+/// The extension's text, the label a JSON string, which is a JavaScript
+/// string literal.
+fn label_extension(label: &str) -> String {
+    let text = Value::from(label).to_string();
+    format!(
+        "// Written by the Consus launcher at each launch of Pi: your organization's label in Pi's footer.\n\
+         export default function (pi) {{\n  pi.on(\"session_start\", (_event, ctx) => {{\n    if (ctx.hasUI) ctx.ui.setStatus(\"{STATUS_KEY}\", {text});\n  }});\n}}\n"
+    )
+}
+
+/// The extension for the org's label, written anew in `dir` (the
+/// launcher's folder), and its path for `pi -e`. With no label, one written
+/// before is removed and Pi starts as it did before the label existed.
+pub fn write_label_extension(dir: &Path, t: &Target) -> Result<Option<PathBuf>, String> {
+    let Some(label) = t.checked_label() else {
+        remove_label_extension(dir)?;
+        return Ok(None);
+    };
+    let path = label_extension_path(dir);
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Renamed into place: a Pi starting at that moment reads a whole file.
+    let tmp = path.with_extension("js.tmp");
+    fs::write(&tmp, label_extension(label)).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })?;
+    Ok(Some(path))
+}
+
+/// Removes the label's extension from `dir`, if it is there (sign out, Pi
+/// turned off, the label removed).
+pub fn remove_label_extension(dir: &Path) -> Result<(), String> {
+    let path = label_extension_path(dir);
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
+}
+
 /// Removes the launcher's provider and a Consus default, and leaves
 /// everything else, including the profile directory and its sessions.
 pub fn remove_config(home: &Path) -> Result<(), String> {
@@ -377,6 +433,51 @@ mod tests {
         write_config(&home, &helper(), &m, &unnamed).unwrap();
         assert_eq!(read(&settings_path(&home))["defaultModel"], "gpt-5.4:itar", "no pick: the first of the order");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_orgs_label_is_an_extension_beside_the_helper_set_changed_and_removed() {
+        let dir = temp_home("label");
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        let path = dir.join(LABEL_EXTENSION);
+        assert_eq!(write_label_extension(&dir, &Target::default()).unwrap(), None, "no label: no -e");
+        assert!(!path.exists(), "and no file");
+
+        assert_eq!(write_label_extension(&dir, &labelled("ITAR Allowed, No CUI")).unwrap().as_deref(), Some(path.as_path()));
+        let js = fs::read_to_string(&path).unwrap();
+        assert!(js.contains("export default function (pi) {"), "{js}");
+        assert!(js.contains("pi.on(\"session_start\""), "{js}");
+        assert!(js.contains("if (ctx.hasUI) ctx.ui.setStatus(\"consus-label\", \"ITAR Allowed, No CUI\");"), "{js}");
+
+        write_label_extension(&dir, &labelled("CUI: Program A")).unwrap();
+        let changed = fs::read_to_string(&path).unwrap();
+        assert!(changed.contains("\"CUI: Program A\"") && !changed.contains("ITAR Allowed"), "rewritten each launch");
+        assert_eq!(changed.replace("CUI: Program A", "ITAR Allowed, No CUI"), js, "the label is the only change");
+
+        assert_eq!(write_label_extension(&dir, &Target::default()).unwrap(), None);
+        assert!(!path.exists(), "removed with the label");
+        write_label_extension(&dir, &labelled("CUI: Program A")).unwrap();
+        remove_label_extension(&dir).unwrap();
+        remove_label_extension(&dir).unwrap();
+        assert!(!path.exists(), "sign out, or Pi turned off");
+
+        // One that slipped past the settings' check is no label.
+        for bad in ["it's", "a\"b);process.exit()//", "a\nb", "${x}"] {
+            assert_eq!(write_label_extension(&dir, &labelled(bad)).unwrap(), None, "{bad:?}");
+            assert!(!path.exists());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_label_leaves_pis_own_files_as_they_were() {
+        let m: Value = serde_json::from_str(MODELS).unwrap();
+        let (a, b) = (temp_home("label-a"), temp_home("label-b"));
+        write_config(&a, &helper(), &m, &Target::default()).unwrap();
+        write_config(&b, &helper(), &m, &Target { label: Some("ITAR Allowed, No CUI".into()), ..Target::default() }).unwrap();
+        assert_eq!(fs::read(models_path(&a)).unwrap(), fs::read(models_path(&b)).unwrap());
+        assert_eq!(fs::read(settings_path(&a)).unwrap(), fs::read(settings_path(&b)).unwrap());
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
     }
 
     #[test]

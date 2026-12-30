@@ -1556,7 +1556,8 @@ fn connector_notice(app: &AppHandle, t: Tool) {
 }
 
 /// Removes the settings the launcher wrote for one tool and leaves the rest.
-/// `catalog` is the launcher's ChatGPT model catalog.
+/// `catalog` is the launcher's ChatGPT model catalog, in the launcher's own
+/// folder.
 fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
     match t {
         Tool::Desktop => config::remove_claude_desktop(home),
@@ -1568,7 +1569,8 @@ fn remove_config(home: &Path, catalog: &Path, t: Tool) -> Result<(), String> {
         }
         Tool::Code => claude_code::remove_settings(home),
         Tool::Codex => codex::remove_config(home),
-        Tool::Pi => pi::remove_config(home),
+        // The label's extension is in the launcher's folder, beside the catalog.
+        Tool::Pi => pi::remove_config(home).and(catalog.parent().map_or(Ok(()), pi::remove_label_extension)),
         Tool::OpenCode => opencode::remove_config(home),
         Tool::Cline => {
             stop_cline_hub(home);
@@ -1897,9 +1899,46 @@ fn other_launch(_: AppHandle, _: Tool, _: &Value, _: &Target) -> Result<(), Stri
 #[cfg(not(windows))]
 fn other_terminate(_: &[Running]) {}
 
+/// What follows `cmd.exe /d /v:off /s /c` to run an npm `.cmd` tool with
+/// arguments that can hold spaces (win::cli_command_with): every part in
+/// quotes, the whole in one more pair, `""<tool>" "<arg>" …"`. With /s cmd
+/// drops only that outer pair and runs the rest as it is; inside quotes it
+/// takes `& ^ ( ) | < >` as they are, and /v:off keeps a `!` from being
+/// read as delayed expansion. None when a part has what cmd still reads
+/// inside quotes (a quote, a percent sign), a control character, or ends in
+/// a backslash (which would escape the closing quote for the tool's own
+/// parser). Plain text, so it is tested on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cmd_quoted_line(parts: &[&str]) -> Option<String> {
+    if parts.is_empty() || parts.iter().any(|p| p.contains(['"', '%']) || p.ends_with('\\') || p.chars().any(char::is_control)) {
+        return None;
+    }
+    let line: Vec<String> = parts.iter().map(|p| format!("\"{p}\"")).collect();
+    Some(format!("\"{}\"", line.join(" ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cmd_tools_line_quotes_every_part_and_refuses_what_cmd_reads_in_quotes() {
+        let pi = r"C:\Users\Acme Aerospace\AppData\Roaming\npm\pi.cmd";
+        for ext in [
+            r"C:\Users\Acme Aerospace\.consus-launcher\pi-label-extension.js",
+            r"C:\Users\R&D (Acme)\x.js",
+            r"C:\Users\a^b\x.js",
+            r"C:\Users\Hi!there\x.js",
+            r"C:\Users\Zoë 李\x.js",
+        ] {
+            assert_eq!(cmd_quoted_line(&[pi, "-e", ext]), Some(format!("\"\"{pi}\" \"-e\" \"{ext}\"\"")), "{ext}");
+        }
+        for bad in [r#"C:\Users\a"b\x.js"#, r"C:\Users\100%\x.js", r"C:\Users\%USERNAME%\x.js", "C:\\Users\\a\nb\\x.js", r"C:\Users\dir\"] {
+            assert_eq!(cmd_quoted_line(&[pi, "-e", bad]), None, "{bad:?}");
+            assert_eq!(cmd_quoted_line(&[bad, "-e", "x.js"]), None, "{bad:?} as the tool");
+        }
+        assert_eq!(cmd_quoted_line(&[]), None);
+    }
 
     #[test]
     fn the_persons_proxy_and_certificates_are_read_from_their_shell() {
@@ -1998,7 +2037,8 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
         let catalog = home.join("chatgpt-models.json");
         let helper = home.join("helper");
-        let t = Target::default();
+        // With the org's label, so what it adds goes too.
+        let t = Target { label: Some("ITAR Allowed, No CUI".into()), ..Target::default() };
         let models = json!([{ "id": "consus/claude-opus-5-5:itar" }, { "id": "consus/gpt-5.4:itar" }]);
         // On Windows Claude Desktop's config lives in %LOCALAPPDATA%, outside
         // the test's home, so the test leaves it alone there.
@@ -2012,6 +2052,8 @@ mod tests {
         claude_code::write_settings(&home, &helper, &models, &t).unwrap();
         codex::write_config(&home, &models, None, &t, Some(&helper)).unwrap();
         pi::write_config(&home, &helper, &models, &t).unwrap();
+        // The launcher's folder is the catalog's.
+        let pi_label = pi::write_label_extension(&home, &t).unwrap().unwrap();
         assert!(opencode::write_config(&home, &home.join("no-lock"), &models, &t).unwrap());
         cline::write_config(&home, &models, &t).unwrap();
         factory::write_config(&home, &helper, &models, &t).unwrap();
@@ -2022,6 +2064,7 @@ mod tests {
             assert_eq!(entries(), 1);
         }
         assert!(pi_models().contains("consus"));
+        assert!(home.join(".cline-consus-gateway/data/settings/models.json").exists());
 
         for off in turned_off(&allowing(Some(vec!["code", "codex"]))) {
             if off != Tool::Desktop || desktop {
@@ -2032,8 +2075,10 @@ mod tests {
         assert!(!home.join(".codex/config.toml").exists(), "ChatGPT's config held only the launcher's keys");
         assert!(!catalog.exists());
         assert!(!pi_models().contains("consus"));
+        assert!(!pi_label.exists(), "Pi's label extension is gone");
+        assert!(!home.join(".cline-consus-gateway/data/settings/models.json").exists(), "Cline's label entry is gone");
         let oc = fs::read_to_string(home.join(".opencode-consus-gateway/opencode.json")).unwrap();
-        assert!(!oc.contains("Consus Gateway"), "OpenCode's provider is gone: {oc}");
+        assert!(!oc.contains("\"consus\"") && !oc.contains("ITAR Allowed"), "OpenCode's provider is gone: {oc}");
         let cl = fs::read_to_string(home.join(".cline-consus-gateway/data/settings/providers.json")).unwrap();
         assert!(!cl.contains("openai-compatible"), "Cline's provider is gone: {cl}");
         let droid = fs::read_to_string(home.join(".factory-consus-gateway/.factory/settings.json")).unwrap();

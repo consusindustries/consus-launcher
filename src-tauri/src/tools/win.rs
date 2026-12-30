@@ -452,6 +452,31 @@ fn cli_command(exe: &Path) -> Command {
     }
 }
 
+/// cli_command with arguments that can hold spaces (files in the person's
+/// folder). A .cmd goes through `cmd.exe /d /v:off /s /c ""<tool>" "<arg>" …"`
+/// (super::cmd_quoted_line): with /s cmd drops only the outer pair of
+/// quotes and runs the rest as it is, where plain /c with more than two
+/// quotes would drop the first and the last and break both paths; /v:off
+/// keeps a `!` in a path. None, with a log line, when a part cannot be
+/// passed that way: the caller starts the tool without these arguments, so
+/// without the label.
+fn cli_command_with(exe: &Path, args: &[&OsStr]) -> Option<Command> {
+    if !is_script(exe) {
+        let mut c = Command::new(exe);
+        c.args(args);
+        return Some(c);
+    }
+    let parts: Option<Vec<&str>> = std::iter::once(exe.as_os_str()).chain(args.iter().copied()).map(|a| a.to_str()).collect();
+    let Some(line) = parts.and_then(|p| super::cmd_quoted_line(&p)) else {
+        let name = exe.file_name().unwrap_or_default().to_string_lossy();
+        eprintln!("label not shown: a path for {name} cannot be passed through cmd.exe (a quote, a percent sign, or not plain text)");
+        return None;
+    };
+    let mut c = Command::new("cmd.exe");
+    c.args(["/d", "/v:off", "/s", "/c"]).raw_arg(line);
+    Some(c)
+}
+
 pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Result<(), String> {
     let home = env_dir("USERPROFILE").ok_or("Could not find your user folder.")?;
     // Already ours: its window stays where it is (no placement on Windows yet).
@@ -520,7 +545,14 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
                 claude_code::write_settings(&home, &helper, models, target)?;
             }
             launch_claude_connectors(&app, &home, target, locked);
-            let mut c = cli_command(&exe);
+            // The org's label as the status line, in a --settings file of
+            // its own (claude_code::label_settings): the tile passes none
+            // otherwise, so without a label it starts as it always has.
+            let label = claude_code::label_settings(target);
+            let file = if locked || label.is_empty() { None } else { Some(claude_code::write_session_settings(&home, &Value::Object(label))?) };
+            let mut c = file
+                .and_then(|f| cli_command_with(&exe, &[OsStr::new("--settings"), f.as_os_str()]))
+                .unwrap_or_else(|| cli_command(&exe));
             scrub(&mut c, |n| super::terminal::CLAUDE_SCRUB.matches(n));
             c.env("CLAUDE_CONFIG_DIR", claude_code::profile_dir(&home));
             c
@@ -558,7 +590,10 @@ pub fn launch(app: AppHandle, t: Tool, models: &Value, target: &Target) -> Resul
             let helper = helper_path(&helper_dir, PI_HELPER_NAME);
             config::write_helper(&helper)?;
             pi::write_config(&home, &helper, models, target)?;
-            let mut c = cli_command(&exe);
+            // The org's label in Pi's footer (pi.rs); without one, no -e.
+            let mut c = pi::write_label_extension(&helper_dir, target)?
+                .and_then(|f| cli_command_with(&exe, &[OsStr::new("-e"), f.as_os_str()]))
+                .unwrap_or_else(|| cli_command(&exe));
             scrub(&mut c, |n| super::terminal::PI_SCRUB.matches(n));
             c.env("PI_CODING_AGENT_DIR", pi::profile_dir(&home));
             for (k, v) in crate::policy::policy().pi_env() {

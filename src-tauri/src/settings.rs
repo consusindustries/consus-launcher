@@ -22,6 +22,14 @@
 //                    cline, factory, vscode; absent, every tool but OpenCode, Cline,
 //                    Factory and VS Code, which are opt-in
 //   OrgName          [org_name] shown in the launcher's header
+//   Label            [label] a short line the org chose ("ITAR Allowed, No
+//                    CUI"), shown in the tools in place of the fixed text
+//                    naming the gateway: Claude Desktop's banner, ChatGPT's
+//                    and Codex's provider name and model descriptions,
+//                    OpenCode's and Cline's provider name, VS Code's window
+//                    title, Claude Code's status line, Pi's footer. 1 to
+//                    60 letters, digits, spaces and . , : _ / -, the
+//                    first a letter or digit (label_of); blank is not set
 //   WebAccess        [web_access] whether a tool's agent may fetch web pages
 //                    from the machine: off (default) or on
 //   UpdateNotice     (device management and this computer only)
@@ -53,7 +61,7 @@ use std::process::Command;
 use std::sync::{OnceLock, PoisonError, RwLock};
 
 use crate::custom;
-use crate::models::{valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_LEVEL};
+use crate::models::{valid_label, valid_level, ModelChoice, Target, DEFAULT_ENDPOINT, DEFAULT_LEVEL, LABEL_MAX};
 
 pub const DOMAIN: &str = "io.consus.launcher";
 
@@ -127,6 +135,7 @@ struct Raw {
     level: Option<Value>,
     tools: Option<Value>,
     org_name: Option<Value>,
+    label: Option<Value>,
     update_notice: Option<Value>,
     web_access: Option<Value>,
     /// Only a value mode_of reads; anything else is left out.
@@ -153,6 +162,21 @@ fn string(v: Option<Value>, key: &str, blank_ok: bool) -> Result<Option<String>,
         Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
         Some(_) => Err(format!("{key} must be a string.")),
     }
+}
+
+/// A Label setting: trimmed, then models::valid_label (the gateway's
+/// `^[A-Za-z0-9][A-Za-z0-9 .,:_/-]{0,59}$`). Checked here too, because it is
+/// written into several tools' config files. Absent or blank is not set.
+fn label_of(v: Option<Value>, key: &str) -> Result<Option<String>, String> {
+    let Some(l) = string(v, key, true)? else {
+        return Ok(None);
+    };
+    if !valid_label(&l) {
+        return Err(format!(
+            "{key} {l:?} is not a valid label: use at most {LABEL_MAX} letters, digits, spaces, or . , : _ / - characters, starting with a letter or a digit."
+        ));
+    }
+    Ok(Some(l))
 }
 
 /// A yes/no setting: a plist boolean, or as text (a registry REG_DWORD reads
@@ -281,6 +305,7 @@ fn parse(raw: Raw) -> Result<Settings, String> {
             connectors,
             custom,
             models: raw.models.as_ref().and_then(|v| ModelChoice::read(v).ok()),
+            label: label_of(raw.label, "Label")?,
         },
         tools,
         org_name: string(raw.org_name, "OrgName", true)?,
@@ -346,11 +371,12 @@ fn read_from(sources: Vec<(PathBuf, bool)>) -> Result<Raw, (String, bool)> {
             }
             Err(e) => return Err((format!("{} could not be checked ({e}).", path.display()), is_managed)),
         }
-        let slots: [(&str, &mut Option<Value>); 7] = [
+        let slots: [(&str, &mut Option<Value>); 8] = [
             ("EndpointURL", &mut raw.endpoint),
             ("ComplianceLevel", &mut raw.level),
             ("Tools", &mut raw.tools),
             ("OrgName", &mut raw.org_name),
+            ("Label", &mut raw.label),
             ("UpdateNotice", &mut raw.update_notice),
             ("WebAccess", &mut raw.web_access),
             ("Mode", &mut raw.mode),
@@ -408,11 +434,12 @@ fn read_registry_from(managed: bool) -> Raw {
     use std::os::windows::process::CommandExt;
     let mut raw = Raw::default();
     for (key, is_managed) in REG_SOURCES.into_iter().filter(|(_, m)| *m == managed) {
-        let slots: [(&str, &mut Option<Value>); 7] = [
+        let slots: [(&str, &mut Option<Value>); 8] = [
             ("EndpointURL", &mut raw.endpoint),
             ("ComplianceLevel", &mut raw.level),
             ("Tools", &mut raw.tools),
             ("OrgName", &mut raw.org_name),
+            ("Label", &mut raw.label),
             ("UpdateNotice", &mut raw.update_notice),
             ("WebAccess", &mut raw.web_access),
             ("Mode", &mut raw.mode),
@@ -460,6 +487,7 @@ pub struct Sources {
     pub level: Source,
     pub tools: Source,
     pub org_name: Source,
+    pub label: Source,
     pub web_access: Source,
     pub connectors: Source,
     pub models: Source,
@@ -468,7 +496,7 @@ pub struct Sources {
 impl Sources {
     /// Whether any value came from `s`.
     fn any(&self, s: Source) -> bool {
-        [self.endpoint, self.level, self.tools, self.org_name, self.web_access, self.connectors, self.models].contains(&s)
+        [self.endpoint, self.level, self.tools, self.org_name, self.label, self.web_access, self.connectors, self.models].contains(&s)
     }
 }
 
@@ -486,6 +514,7 @@ fn merge(mdm: &Raw, doc: &Raw, local: &Raw) -> (Raw, Sources) {
     let (level, s_level) = pick(|r| &r.level);
     let (tools, s_tools) = pick(|r| &r.tools);
     let (org_name, s_org_name) = pick(|r| &r.org_name);
+    let (label, s_label) = pick(|r| &r.label);
     let (web_access, s_web_access) = pick(|r| &r.web_access);
     let (connectors, s_connectors) = pick(|r| &r.connectors);
     let (models, s_models) = pick(|r| &r.models);
@@ -495,6 +524,7 @@ fn merge(mdm: &Raw, doc: &Raw, local: &Raw) -> (Raw, Sources) {
         level,
         tools,
         org_name,
+        label,
         web_access,
         connectors,
         models,
@@ -507,6 +537,7 @@ fn merge(mdm: &Raw, doc: &Raw, local: &Raw) -> (Raw, Sources) {
         level: s_level,
         tools: s_tools,
         org_name: s_org_name,
+        label: s_label,
         web_access: s_web_access,
         connectors: s_connectors,
         models: s_models,
@@ -526,6 +557,7 @@ struct Document {
     web_access: Option<Value>,
     level: Option<Value>,
     org_name: Option<Value>,
+    label: Option<Value>,
     endpoint: Option<Value>,
     connectors: Option<Value>,
     models: Option<Value>,
@@ -571,6 +603,15 @@ fn check_document(doc: &Document, fetched_from: &str, mdm: &Raw) -> (Raw, bool) 
             Ok(Some(_)) => raw.org_name = Some(v),
             Ok(None) => {}
             Err(e) => eprintln!("device policy: org_name not used ({e})"),
+        }
+    }
+    // As org_name: blank is not set, and one this launcher cannot use is
+    // dropped, so the tools show their own text, which loosens nothing.
+    if let Some(v) = unset(&mdm.label, &doc.label) {
+        match label_of(Some(v.clone()), "label") {
+            Ok(Some(_)) => raw.label = Some(v),
+            Ok(None) => {}
+            Err(e) => eprintln!("device policy: label not used ({e})"),
         }
     }
     if let Some(v) = unset(&mdm.web_access, &doc.web_access) {
@@ -995,6 +1036,8 @@ pub struct Values {
     /// Launcher keys of the tools shown; None is every tool but the opt-in ones.
     pub tools: Option<Vec<String>>,
     pub web_access: bool,
+    /// The org's label, as the tools show it; None when not set.
+    pub label: Option<String>,
     /// The connectors turned on, by name ("Slack"), then the org's own by
     /// name and host ("issues (mcp.example.com)"), or the Claude Desktop
     /// server one names ("Microsoft 365 (microsoft365)").
@@ -1064,6 +1107,7 @@ impl Loaded {
                 level: s.target.tag(),
                 tools: s.tools.clone(),
                 web_access: s.target.web_access,
+                label: s.target.label.clone(),
                 connectors: s
                     .target
                     .connectors
@@ -1244,6 +1288,7 @@ mod tests {
                 "level": "fedramp-high",
                 "tools": ["claude-code", "pi"],
                 "org_name": "Example Org",
+                "label": "ITAR Allowed, No CUI",
                 "web_access": true,
                 "updated_at": "2026-11-11T18:04:11Z"
             })),
@@ -1255,6 +1300,7 @@ mod tests {
         assert_eq!(s.target.level, "fedramp-high");
         assert_eq!(s.tools.as_deref(), Some(&["code".to_string(), "pi".to_string()][..]));
         assert_eq!(s.org_name.as_deref(), Some("Example Org"));
+        assert_eq!(s.target.label.as_deref(), Some("ITAR Allowed, No CUI"));
         assert!(s.target.web_access);
         assert_eq!(
             l.sources,
@@ -1263,6 +1309,7 @@ mod tests {
                 level: Source::Portal,
                 tools: Source::Portal,
                 org_name: Source::Portal,
+                label: Source::Portal,
                 web_access: Source::Portal,
                 connectors: Source::Default,
                 models: Source::Default
@@ -1388,6 +1435,96 @@ mod tests {
         assert_eq!(s.org_name, None);
         assert!(!s.target.web_access, "an unusable web_access is off, never on");
         assert_eq!(s.tools.as_deref(), Some(&["pi".to_string()][..]));
+    }
+
+    #[test]
+    fn a_label_is_the_gateways_shape_trimmed() {
+        let ok = |v: Value| label_of(Some(v), "Label");
+        assert_eq!(ok(json!("  ITAR Allowed, No CUI  ")), Ok(Some("ITAR Allowed, No CUI".into())));
+        assert_eq!(ok(json!("CUI: Program A/B_2.0 - Lab")), Ok(Some("CUI: Program A/B_2.0 - Lab".into())));
+        assert_eq!(ok(json!("x".repeat(60))), Ok(Some("x".repeat(60))), "60 is the most");
+        assert_eq!(ok(json!(format!("  {}  ", "x".repeat(60)))).map(|l| l.map(|l| l.len())), Ok(Some(60)), "counted after trimming");
+        assert_eq!(ok(json!("3rd Program")), Ok(Some("3rd Program".into())), "a digit may lead");
+        assert_eq!(label_of(None, "Label"), Ok(None));
+        assert_eq!(ok(json!("   ")), Ok(None), "blank is not set");
+        for bad in [
+            json!("-rf"),
+            json!("--help"),
+            json!(".hidden"),
+            json!("/ITAR"),
+            json!("_ITAR"),
+            json!(":ITAR"),
+            json!(",ITAR"),
+            json!("  -ITAR"),
+            json!(" . ITAR"),
+            json!("x".repeat(61)),
+            json!("ITAR \"Allowed\""),
+            json!("ITAR's"),
+            json!("a\nb"),
+            json!("a\tb"),
+            json!("$(rm -rf ~)"),
+            json!("50% CUI"),
+            json!("Ünïcode"),
+            json!("a#b"),
+            json!("a\\b"),
+            json!(42),
+            json!(["ITAR"]),
+        ] {
+            assert!(ok(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_label_follows_the_same_precedence_as_org_name() {
+        let doc = Some(json!({ "label": "From the portal" }));
+        let local = || Raw { label: Some(json!("Mine")), ..Raw::default() };
+        let l = loaded(mdm(|r| r.label = Some(json!("From IT"))), local(), doc.clone(), DEFAULT_ENDPOINT);
+        assert_eq!((l.settings.unwrap().target.label.as_deref(), l.sources.label), (Some("From IT"), Source::Mdm));
+        let l = loaded(Raw::default(), local(), doc, DEFAULT_ENDPOINT);
+        assert_eq!((l.settings.unwrap().target.label.as_deref(), l.sources.label), (Some("From the portal"), Source::Portal));
+        let l = loaded(Raw::default(), local(), None, DEFAULT_ENDPOINT);
+        assert_eq!((l.settings.unwrap().target.label.as_deref(), l.sources.label), (Some("Mine"), Source::Local));
+        let l = loaded(Raw::default(), local(), Some(json!({ "label": "  " })), DEFAULT_ENDPOINT);
+        assert_eq!(l.sources.label, Source::Local, "a blank document label does not blank out this computer's");
+        let l = loaded(Raw::default(), Raw::default(), None, DEFAULT_ENDPOINT);
+        assert_eq!((l.settings.unwrap().target.label, l.sources.label), (None, Source::Default));
+        let v = loaded(Raw::default(), Raw::default(), Some(json!({ "label": "ITAR Allowed" })), DEFAULT_ENDPOINT).view();
+        assert_eq!(v.values.unwrap().label.as_deref(), Some("ITAR Allowed"));
+        assert_eq!(v.header.as_deref(), Some("Settings from the Consus portal"));
+    }
+
+    #[test]
+    fn a_blank_label_from_device_management_hides_the_portals_as_org_name_does() {
+        let doc = Some(json!({ "label": "From the portal", "org_name": "Acme Aerospace" }));
+        let l = loaded(mdm(|r| { r.label = Some(json!("  ")); r.org_name = Some(json!("")) }), Raw::default(), doc, DEFAULT_ENDPOINT);
+        assert_eq!(l.sources.label, Source::Mdm);
+        assert_eq!(l.sources.org_name, Source::Mdm, "the same as OrgName");
+        assert_eq!(l.settings.unwrap().target.label, None, "no label in any tool");
+    }
+
+    #[test]
+    fn a_bad_label_is_dropped_from_the_document_and_an_error_from_device_management() {
+        // The document, as org_name: dropped, the tools keep their own text,
+        // and the rest applies.
+        for bad in [json!("No \"quotes\""), json!("x".repeat(61)), json!("--help"), json!(7)] {
+            let l = loaded(Raw::default(), Raw::default(), Some(json!({ "label": bad, "tools": ["pi"] })), DEFAULT_ENDPOINT);
+            let s = l.settings.unwrap();
+            assert_eq!((s.target.label, l.sources.label), (None, Source::Default), "{bad}");
+            assert_eq!(s.tools.as_deref(), Some(&["pi".to_string()][..]));
+        }
+        let mine = Raw { label: Some(json!("Mine")), ..Raw::default() };
+        let l = loaded(Raw::default(), mine, Some(json!({ "label": "No 'quotes'" })), DEFAULT_ENDPOINT);
+        assert_eq!(l.settings.unwrap().target.label.as_deref(), Some("Mine"), "a dropped value falls to the next source");
+        // Device management or this computer, as OrgName and every other
+        // key there: an error, which IT (or the person) can fix.
+        let e = loaded(mdm(|r| r.label = Some(json!("No 'quotes'"))), Raw::default(), None, DEFAULT_ENDPOINT).settings.unwrap_err();
+        assert!(e.starts_with("Your organization's launcher settings are invalid: Label "), "{e}");
+        assert!(e.ends_with(" Contact your IT admin."), "{e}");
+        let e = loaded(mdm(|r| r.label = Some(json!("-ITAR"))), Raw::default(), None, DEFAULT_ENDPOINT).settings.unwrap_err();
+        assert!(e.contains("starting with a letter or a digit"), "{e}");
+        let own = Raw { label: Some(json!("x".repeat(61))), ..Raw::default() };
+        let e = loaded(Raw::default(), own, None, DEFAULT_ENDPOINT).settings.unwrap_err();
+        assert!(e.starts_with("The launcher settings in your own preferences are invalid: Label "), "{e}");
     }
 
     #[test]
@@ -1557,6 +1694,7 @@ mod tests {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>OrgName</key><string>Acme Test</string>
+<key>Label</key><string>ITAR Allowed, No CUI</string>
 <key>EndpointURL</key><string>https://ai-proxy.acme.example</string>
 <key>Tools</key><array><string>claude-code</string><string>codex-cli</string></array>
 <key>SomeDate</key><date>2026-09-24T10:00:00Z</date>
@@ -1567,6 +1705,9 @@ mod tests {
         assert_eq!(plist_value(&path, "EndpointURL"), Some(json!("https://ai-proxy.acme.example")));
         assert_eq!(plist_value(&path, "Tools"), Some(json!(["claude-code", "codex-cli"])));
         assert_eq!(plist_value(&path, "Missing"), None);
+        let raw = read_from(vec![(path.clone(), true)]).unwrap();
+        assert_eq!(raw.label, Some(json!("ITAR Allowed, No CUI")), "Label is read with the other keys");
+        assert_eq!(parse(raw).unwrap().target.label.as_deref(), Some("ITAR Allowed, No CUI"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1580,6 +1721,8 @@ mod tests {
         assert_eq!(parse_reg(multi, "Tools"), Some(json!(["claude-code", "codex-cli"])));
         let dword = "    ComplianceLevel    REG_DWORD    0x1\r\n";
         assert_eq!(parse_reg(dword, "ComplianceLevel"), Some(json!("0x1")), "a wrong type is kept, so it reads as invalid");
+        let label = "    Label    REG_SZ    ITAR Allowed, No CUI\r\n";
+        assert_eq!(parse_reg(label, "Label"), Some(json!("ITAR Allowed, No CUI")));
         let url = "    EndpointURL    REG_SZ    https://proxy.acme.example/v1\r\n";
         assert_eq!(parse_reg(url, "EndpointURL"), Some(json!("https://proxy.acme.example/v1")));
     }

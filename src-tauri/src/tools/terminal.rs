@@ -226,6 +226,20 @@ pub(super) fn quotable(p: &Path) -> bool {
     !s.chars().any(|c| matches!(c, '"' | '$' | '`' | '\\' | '\'') || c.is_control())
 }
 
+/// What follows `exec "<pi>"` in Pi's script: ` -e "<extension>"` for the
+/// org's label, nothing without one, and nothing (with a log line) for a
+/// path the script's quotes cannot carry.
+fn pi_label_arg(extension: Option<&Path>) -> String {
+    match extension {
+        Some(p) if quotable(p) => format!(" -e \"{}\"", p.display()),
+        Some(_) => {
+            eprintln!("pi: label not shown: the extension's path cannot be quoted in the script");
+            String::new()
+        }
+        None => String::new(),
+    }
+}
+
 /// Sets up Claude Code or Codex and returns the POSIX script that starts
 /// it. The tile, a new window, and the `consus` command all come here.
 pub(crate) fn session_script(host: &dyn Host, t: Tool, models: &Value, target: &Target, how: &Start) -> Result<String, String> {
@@ -334,6 +348,9 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             let helper = helper_path(&helper_dir, PI_HELPER_NAME);
             config::write_helper(&helper)?;
             pi::write_config(&home, &helper, models, target)?;
+            // The org's label in Pi's footer, from an extension beside the
+            // helper (pi.rs); without a label, no -e and no file.
+            let label = pi_label_arg(pi::write_label_extension(&helper_dir, target)?.as_deref());
             fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             // pi is a Node script; the node it was installed with (nvm, the
             // installer's own) sits next to it. The policy document's PI_
@@ -346,7 +363,7 @@ pub(super) fn terminal_script(app: &AppHandle, t: Tool, models: &Value, target: 
             let pi_env: Vec<String> =
                 crate::policy::policy().pi_env().into_iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect();
             Ok(format!(
-                "cd \"{}\" || exit 1; {} export PATH=\"{}:$PATH\" PI_CODING_AGENT_DIR=\"{}\" {}; clear; exec \"{}\"",
+                "cd \"{}\" || exit 1; {} export PATH=\"{}:$PATH\" PI_CODING_AGENT_DIR=\"{}\" {}; clear; exec \"{}\"{label}",
                 work.display(),
                 scrub(&PI_SCRUB.pattern()),
                 bin.display(),
@@ -426,6 +443,14 @@ mod tests {
             Some(self.0.join("conf"))
         }
         fn notice(&self, _tool: &str, _message: &str) {}
+    }
+
+    #[test]
+    fn pis_script_passes_the_label_extension_only_when_there_is_one() {
+        let ext = Path::new("/Users/x/Library/Application Support/io.consus.launcher/pi-label-extension.js");
+        assert_eq!(pi_label_arg(Some(ext)), " -e \"/Users/x/Library/Application Support/io.consus.launcher/pi-label-extension.js\"");
+        assert_eq!(pi_label_arg(None), "", "no label: the command line is as before");
+        assert_eq!(pi_label_arg(Some(Path::new("/Users/$(id)/pi-label-extension.js"))), "", "unquotable: no label rather than a broken line");
     }
 
     #[test]

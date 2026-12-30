@@ -11,8 +11,9 @@ writes each tool's config, and launches the tool. This adds one read, and one ru
 read makes necessary (a tool with no models is greyed out).*
 
 *Later fields: `connectors` (1.4.0, [`device-policy-connectors.md`](device-policy-connectors.md)),
-and `models` and the `custom` connector kind (1.6.0,
-[`device-policy-models-and-custom-connectors.md`](device-policy-models-and-custom-connectors.md)).*
+`models` and the `custom` connector kind (1.6.0,
+[`device-policy-models-and-custom-connectors.md`](device-policy-models-and-custom-connectors.md)),
+and `label` (after 1.12.0, [The label](#the-label) below).*
 
 ## What changes, in three sentences
 
@@ -76,6 +77,7 @@ sets a value, and the launcher says which values came from where.
   | `tools`, every id unknown | The same error and message as `level`: every tool hidden, nothing removed. An empty list instead would make `remove_turned_off` strip every tool's settings. A list of only unknown ids is a newer tool, not a typo (the gateway checked the ids' shape), so it must not widen to every tool. |
   | `tools`, some ids unknown | The unknown ids are skipped, the known ones apply. |
   | `org_name` | Dropped, one log line; the header shows "Consus". |
+  | `label` | Dropped, one log line, as `org_name`; the tools show their own text, which loosens nothing. |
   | `web_access` | Dropped, one log line; off is the fallback, so it cannot fail open. |
 
 - **Last good copy on disk**, tied to the key it was read with. So a launch with no
@@ -107,7 +109,7 @@ pure function, so it is tested without a server.
 
 The document's fields map onto `Raw` as device management's keys do: `tools` →
 `Tools`, `web_access` → `WebAccess`, `level` → `ComplianceLevel`, `org_name` → `OrgName`,
-`endpoint` → `EndpointURL`. `updated_at` is kept for display. Nothing else in the body is
+`label` → `Label`, `endpoint` → `EndpointURL`. `updated_at` is kept for display. Nothing else in the body is
 read.
 
 **Cache:** `device-policy.json` in the launcher's own folder (`~/Library/Application
@@ -278,6 +280,78 @@ This repository is public: none of these documents, or this file, names a custom
    "Set by your IT" on its fields and the portal change not apply to them.
 3. Tag and publish (a minor version: new behavior, nothing removed), then the portal's
    `LAUNCHER_VERSION` and `latest.json` bump as usual.
+
+## The label
+
+`label`, a sibling of `org_name` (device management: `Label`), is a short line the org's
+admin sets in the portal, such as "ITAR Allowed, No CUI". It is decided as `org_name` is:
+device management, then the document, then this computer, then not set; blank is not set,
+so a blank document value leaves this computer's.
+
+- **Checked here too** (`settings::label_of`), because it is written into tools' config
+  files: 1 to 60 characters after trimming, each a letter, a digit, a space, or one of
+  `. , : _ / -`, and the first a letter or a digit (so a label never reads as a
+  command-line option), the gateway's `^[A-Za-z0-9][A-Za-z0-9 .,:_/-]{0,59}$`. One that fails is handled as
+  an invalid `org_name` is: from device management or this computer, the "invalid
+  settings" error; from the document, dropped with one log line.
+- **Applied when each tool's settings are written,** from `Target::label`, never through
+  `policy/launcher-policy.json`, which keeps the text without a label and does not change
+  (no schema change, so the portal's vendored copy is untouched):
+
+  | Where | Without a label | With one |
+  |---|---|---|
+  | Claude Desktop, the entry's `banner.text` (and the dual-mode copy's) | `Runs on the Consus gateway.` | the label |
+  | ChatGPT and Codex CLI, `[model_providers.consus] name` in `config.toml` (macOS, Windows, the dual-mode copy) | `Consus Gateway` | the label |
+  | ChatGPT and Codex, each model's `description` in the launcher's catalog | `Consus Gateway` | the label |
+  | OpenCode, `provider.consus.name` | `Consus Gateway` | the label |
+  | VS Code, `window.title` in its own `settings.json` | not written | `<label>${separator}${rootName}${separator}${activeEditorShort}` |
+  | Claude Code, `statusLine` in the `--settings` file each session starts with (the tile, a new window, the `consus` command; on the Windows tile, a file of its own) | not written, no `--settings` added | `{ "type": "command", "command": "echo '<label>'" }` |
+  | Pi, `pi-label-extension.js` in the launcher's own folder, started with `pi -e <path>` | no file, no `-e` | an extension that calls `ctx.ui.setStatus("consus-label", "<label>")` on `session_start` |
+  | Cline, `providers.openai-compatible` in `<CLINE_DIR>/data/settings/models.json` | not written, not read | `{ "provider": { "name": "<label>", "baseUrl": "<endpoint>/v1" }, "models": { "<id>": { "id": "<id>", "name": "<id>" }, … } }` |
+
+- **Unchanged on purpose:** VS Code's group name stays `Consus Gateway`. It is how the
+  launcher tells its group from the person's (`vscode::is_ours`), it is part of the model id
+  in `chat.defaultModel`, and whether the key VS Code stored for the group survives a
+  rename has not been checked in VS Code. Renaming it needs a record of the old name and
+  that check first.
+- **When a change shows:** the launcher rewrites a tool's files only when that tool is next
+  opened from the launcher (and at sign out and when the tool is turned off), so a new,
+  changed or removed label shows the next time each app is opened from the launcher; until
+  then an app keeps what it was last given. Nothing extra is needed for that: each writer
+  finds its own settings by a key that does not carry the label (the `consus` provider
+  table and its `env_http_headers`, OpenCode's `provider.consus`, the entry id in Claude
+  Desktop).
+- **Blank from device management:** a blank `Label` there is still device management's
+  value, so it hides the portal's label and no tool shows one, as a blank `OrgName` hides
+  the portal's `org_name`.
+- **What the label adds** goes when the label does (at that tool's next launch), at sign
+  out, and when the tool is turned off, as the tool's other settings do. VS Code's title is
+  re-applied at each launch, not a lock, and device management cannot pin it; a title of
+  the person's own that it replaces is kept in the launcher's record,
+  `~/.vscode-consus-gateway/.consus-launcher.json`, and put back when the label goes (none:
+  the launcher's title is removed and VS Code's default applies). A title the person
+  edits while a label is set is the one remembered at the next launch, or kept as it is
+  when the label goes first. Claude Code's status line is only in the
+  session file, which each session gets anew and sign out deletes; the person's own
+  `statusLine` in `settings.json` is never touched and comes back once the label is gone.
+  Pi's extension file is rewritten at each launch and deleted without a label. Cline's
+  entry is recorded in the launcher's `.consus-launcher.json` beside `models.json`, as its
+  `global-settings.json` values are, and only that entry is taken out; a provider the
+  person added through Cline's menus stays, and a file left with no provider is deleted.
+  An `openai-compatible` entry the record does not name is the person's: it is never
+  overwritten or removed, and Cline goes without the label (one log line).
+  A `models.json` that is not Cline's shape (version 1, a `providers` object) is never
+  rewritten: with a label, Cline does not start and says so.
+- **Checked on macOS:** Claude Code 2.1.352 shows the status line under the prompt box,
+  over the person's own; Pi 0.84.1 shows a line at the bottom of its footer, also with
+  `--no-extensions`; Cline 3.0.77 shows the label as the provider in `/model` and
+  `/settings`, and a request's body is byte for byte the one without it. Not yet seen on
+  Windows, where the tile runs an npm `.cmd` through `cmd.exe /d /v:off /s /c` to pass the
+  path (`tools::cmd_quoted_line`); a path holding a quote or a percent sign is not passed,
+  and the tool starts without the label (one log line).
+- **Lock files** the portal renders are the portal's: where one manages a tool, the
+  launcher writes nothing for it.
+- The Account view lists the label with the other settings and where it came from.
 
 ## Out of scope
 

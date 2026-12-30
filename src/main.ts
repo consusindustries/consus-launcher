@@ -204,7 +204,7 @@ let settingsError: string | null = null;
 let settingsHeader: string | null = null;
 
 type Source = "mdm" | "portal" | "local" | "default";
-type Field = "endpoint" | "level" | "tools" | "org_name" | "web_access" | "connectors" | "models";
+type Field = "endpoint" | "level" | "tools" | "org_name" | "label" | "web_access" | "connectors" | "models";
 
 interface SettingsView {
   org_name: string | null;
@@ -217,6 +217,10 @@ interface SettingsView {
     level: string;
     tools: string[] | null;
     web_access: boolean;
+    // The org's label, which the tools show in place of "Consus Gateway"
+    // (Claude Desktop's banner, ChatGPT's, Codex's, OpenCode's and Cline's
+    // provider) or add (VS Code's title, Claude Code's status line, Pi's footer).
+    label: string | null;
     // Connector names ("Slack").
     connectors: string[];
     // The same, for each tool the launcher adds them to, by tool key.
@@ -287,6 +291,7 @@ function renderSettings(s: SettingsView): void {
         ["models", "Model order", modelOrder(v.models)],
         ["endpoint", "Endpoint", v.endpoint],
         ["org_name", "Organization", s.org_name ?? "Not set"],
+        ["label", "Label", v.label ?? "Not set"],
       ]
     : [];
   $("settingsRows").innerHTML = rows
