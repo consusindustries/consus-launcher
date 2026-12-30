@@ -4,6 +4,7 @@
 ## How it was tested
 
 - [ ] `npm run check` passes
+- [ ] A note in `changes/`, if a person or their IT would notice this
 - Tested on: <!-- macOS version and/or Windows version -->
 
 ## For the reviewer

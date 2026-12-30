@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in each release. Each release's GitHub page shows its section.
+What changed in each release up to v1.12.0. Later releases are described on their [GitHub pages](https://github.com/consusindustries/consus-launcher/releases), from the notes in [`changes/`](changes/README.md).
 
 ## v1.12.0 (2026-12-29)
 

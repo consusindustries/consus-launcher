@@ -53,7 +53,7 @@ src-tauri/
   tauri.conf.json     bundle id io.consus.launcher
   Info.plist, Entitlements.plist
 docs/                 these notes, original wireframe, screenshots
-.github/workflows/    build.yml (Mac + Windows, every PR), release.yml (tagged releases)
+.github/workflows/    build.yml (Mac + Windows, every PR), release.yml (compile on merge, sign and draft on release)
 README.md  SECURITY.md  CONTRIBUTING.md  NOTICE  LICENSE
 ```
 
@@ -109,7 +109,7 @@ Each template, or the module that embeds it, records the doc it was checked agai
 - No network calls beyond the Consus hosts. No analytics, telemetry, or crash reporting.
 
 ## 9. Signing and release
-- `release.yml` builds a universal `.dmg` and `.pkg` on a `v*` tag, attaches SBOMs and checksums, and drafts the GitHub Release for a person to publish.
+- `release.yml` compiles the app on every merge to `main`. Its Run workflow button signs that build into a universal `.dmg` and `.pkg` and the Windows `.msi` files, attaches SBOMs and checksums, and drafts the GitHub Release for a person to publish. No version bump: the workflow sets the version (README, "Releases and SBOM").
 - **Signing and notarization** run when the Apple secrets exist (names at the top of `release.yml`) and are skipped otherwise. Consus Industries, Inc. is enrolled (team K4P2D65BQD, 2026-09-29); from v0.2.3 the app and `.dmg` are signed with Developer ID Application, the `.pkg` with Developer ID Installer, and all three are notarized and stapled. A crash of Apple's `notarytool` on the runner is retried up to three times.
 - **Windows:** `.msi` for x64 and ARM64 in each release. From v1.0.0 the app and the `.msi` are signed with Microsoft Artifact Signing (account `consus-signing`, profile `consus-launcher`; the Consus Industries identity validation expires 2029-01-01, renew before then). Window placement in the glass is not planned on Windows (Eric, 2026-09-25).
 - **No in-app updater:** it would be a network host beyond the Consus hosts.

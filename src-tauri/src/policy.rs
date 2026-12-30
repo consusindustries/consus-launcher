@@ -480,7 +480,7 @@ mod tests {
     fn the_document_parses_and_names_this_launcher() {
         let p = policy();
         assert_eq!(p.schema, 1);
-        assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "bump policy.launcher with the version");
+        assert_eq!(p.launcher, env!("CARGO_PKG_VERSION"), "scripts/version.mjs sets both");
         let ids: Vec<&str> = p.tools.keys().map(String::as_str).collect();
         assert_eq!(ids, ["chatgpt-desktop", "claude-code", "claude-desktop", "cline", "codex-cli", "factory", "opencode", "pi", "vscode"]);
         for (id, t) in &p.tools {
