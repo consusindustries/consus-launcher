@@ -2,7 +2,7 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
-## Unreleased
+## v1.12.0 (2026-12-29)
 
 - The launcher's window can always be found. It is no longer pinned behind other windows while a tool runs: the Dock or taskbar icon, Cmd-Tab or Alt-Tab, and opening the app again each bring it back, and on Windows a second start brings the running launcher forward. A launched tool still comes to the front once; on macOS, click its tile to bring it forward again (on Windows, only VS Code's).
 - A menu bar (macOS) or notification area (Windows) icon: who is signed in, open the window, open a ready tool, quit.
