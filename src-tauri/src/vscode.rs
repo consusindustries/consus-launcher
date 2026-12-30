@@ -29,6 +29,9 @@ use crate::pi::{by_maker, write_object};
 use crate::policy::policy;
 
 pub const PROFILE_DIR: &str = ".vscode-consus-gateway";
+/// Fixed, never the org's label (Target::label): it is how is_ours finds the
+/// launcher's group, it is part of chat.defaultModel's id, and whether the
+/// key VS Code stored for the group survives a rename is unchecked.
 pub const GROUP: &str = "Consus Gateway";
 const VENDOR: &str = "customendpoint";
 /// The group's apiKey before the person sets the key. VS Code resolves it
@@ -41,6 +44,93 @@ const STATE_DB: &[u8] = include_bytes!("../assets/vscode-state.vscdb");
 /// Settings the launcher computes from the model list, beside the
 /// document's fixed keys.
 const MODEL_KEYS: [&str; 3] = ["chat.defaultModel", "chat.utilityModel", "chat.utilitySmallModel"];
+
+/// The window title, the launcher's only while the org has a label: the
+/// label, then VS Code's own title variables, written literally. VS Code
+/// 1.147 on macOS shows it in the command center as "ITAR Allowed, No CUI —
+/// my-project — README.md" (not yet seen on Windows). Not in owned(): those
+/// names are removed whatever their value. A title of the person's own that
+/// the label replaces is kept in the launcher's record (MARKER) and put back
+/// when the label goes; with none, the launcher's title is removed. Only a
+/// title the launcher wrote (is_our_title) is ever removed or replaced back.
+/// Re-applied at each launch; device management cannot lock it.
+const TITLE_KEY: &str = "window.title";
+const TITLE_REST: &str = "${separator}${rootName}${separator}${activeEditorShort}";
+/// The launcher's record, in its own VS Code folder beside data/ (VS Code
+/// does not read it): the title it wrote (`title`) and the person's title
+/// it replaced (`previous`, absent when there was none).
+const MARKER: &str = ".consus-launcher.json";
+
+fn title(label: &str) -> String {
+    format!("{label}{TITLE_REST}")
+}
+
+fn marker_path(home: &Path) -> PathBuf {
+    profile_dir(home).join(MARKER)
+}
+
+/// The record; empty when there is none or it does not parse.
+fn read_mark(home: &Path) -> Map<String, Value> {
+    read_object(&marker_path(home)).unwrap_or_default()
+}
+
+/// Writes the record, or removes it when there is nothing in it.
+fn write_mark(home: &Path, mark: Map<String, Value>) -> Result<(), String> {
+    let path = marker_path(home);
+    if !mark.is_empty() {
+        return write_object(&path, mark);
+    }
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `v` is a title the launcher wrote: the one in its record, else
+/// anything before TITLE_REST that holds no `$`, `{` or `}` (no label can,
+/// so the split is unambiguous). The fallback does not use valid_label, so
+/// a title written under a looser check is still found after a tighter one.
+fn is_our_title(v: &Value, mark: &Map<String, Value>) -> bool {
+    let Some(t) = v.as_str() else { return false };
+    mark.get("title").and_then(Value::as_str) == Some(t)
+        || t.strip_suffix(TITLE_REST).is_some_and(|l| !l.trim().is_empty() && !l.contains(['$', '{', '}']))
+}
+
+/// Sets the title for the org's label, or with none puts back what the
+/// label replaced (removing the launcher's when there was nothing). A title
+/// of the person's own is replaced only by a label, and remembered first.
+/// Returns the record as it should be after the write.
+fn set_title(doc: &mut Map<String, Value>, label: Option<&str>, mark: &Map<String, Value>) -> Map<String, Value> {
+    let current = doc.get(TITLE_KEY).cloned();
+    let ours = current.as_ref().is_some_and(|v| is_our_title(v, mark));
+    match label {
+        Some(l) => {
+            let mine = json!(title(l));
+            // The person's title, when the one there now is not ours;
+            // otherwise what was remembered before.
+            let previous = match current {
+                Some(v) if !ours => Some(v),
+                _ => mark.get("previous").cloned(),
+            };
+            doc.insert(TITLE_KEY.into(), mine.clone());
+            let mut out = Map::new();
+            out.insert("title".into(), mine);
+            if let Some(p) = previous {
+                out.insert("previous".into(), p);
+            }
+            out
+        }
+        None => {
+            if ours {
+                match mark.get("previous") {
+                    Some(p) => doc.insert(TITLE_KEY.into(), p.clone()),
+                    None => doc.remove(TITLE_KEY),
+                };
+            }
+            Map::new()
+        }
+    }
+}
 
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
@@ -220,9 +310,28 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     sdoc.extend(p.vscode_static());
     sdoc.extend(p.vscode_variant(t.web_access));
     sdoc.extend(model_settings(models_json, t, &list));
+    let old = read_mark(home);
+    let mark = set_title(&mut sdoc, t.label.as_deref(), &old);
 
     write_array(&mpath, groups)?;
-    write_object(&spath, sdoc)
+    settle_title(home, &spath, sdoc, &old, mark)
+}
+
+/// Writes settings.json with the record around it: a record that grows is
+/// written first, one that empties is removed after, so a title of the
+/// person's own is never replaced without being remembered.
+fn settle_title(home: &Path, spath: &Path, doc: Map<String, Value>, old: &Map<String, Value>, mark: Map<String, Value>) -> Result<(), String> {
+    if mark.is_empty() {
+        write_object(spath, doc)?;
+        if !old.is_empty() {
+            write_mark(home, mark)?;
+        }
+        return Ok(());
+    }
+    if &mark != old {
+        write_mark(home, mark)?;
+    }
+    write_object(spath, doc)
 }
 
 /// What the person can act on when settings.json does not parse: VS Code
@@ -273,15 +382,18 @@ pub fn remove_config(home: &Path) -> Result<(), String> {
     let spath = settings_path(home);
     if spath.exists() {
         let mut doc = read_object(&spath).map_err(unmergeable)?;
-        let before = doc.len();
+        let before = doc.clone();
         for k in owned() {
             doc.remove(&k);
         }
-        if doc.len() != before {
+        let old = read_mark(home);
+        set_title(&mut doc, None, &old);
+        if doc != before {
             write_object(&spath, doc)?;
         }
     }
-    Ok(())
+    // Once the title is settled (or there is no settings.json left to hold it).
+    write_mark(home, Map::new())
 }
 
 #[cfg(test)]
@@ -398,6 +510,127 @@ mod tests {
             assert_eq!(fs::read_to_string(&bad_path).unwrap(), bad);
             let _ = fs::remove_dir_all(&home);
         }
+    }
+
+    #[test]
+    fn the_window_title_is_the_orgs_label_set_changed_and_removed() {
+        let home = temp_home("title");
+        fs::create_dir_all(user_dir(&home)).unwrap();
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        let spath = settings_path(&home);
+        let written = |t: &Target| {
+            write_config(&home, &models(), t).unwrap();
+            fs::read_to_string(&spath).unwrap()
+        };
+        // A person's own settings, unrelated to the title.
+        fs::write(&spath, r#"{ "editor.fontSize": 15 }"#).unwrap();
+        let plain = written(&Target::default());
+        assert!(read(&spath).get(TITLE_KEY).is_none(), "no label: no title");
+
+        written(&labelled("ITAR Allowed, No CUI"));
+        let s = read(&spath);
+        assert_eq!(s[TITLE_KEY], "ITAR Allowed, No CUI${separator}${rootName}${separator}${activeEditorShort}");
+        assert_eq!(s["editor.fontSize"], 15, "the person's own settings stay");
+        assert_eq!(ours(&home)["name"], "Consus Gateway", "the group keeps its name");
+
+        written(&labelled("CUI: Program A"));
+        assert_eq!(read(&spath)[TITLE_KEY], "CUI: Program A${separator}${rootName}${separator}${activeEditorShort}");
+        assert_eq!(written(&Target::default()), plain, "removed: byte for byte the file without a label");
+
+        // Sign out (and VS Code turned off) removes the launcher's title.
+        written(&labelled("CUI: Program A"));
+        remove_config(&home).unwrap();
+        assert_eq!(read(&spath), json!({ "editor.fontSize": 15 }));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_persons_own_window_title_is_replaced_only_while_a_label_is_set() {
+        let home = temp_home("own-title");
+        fs::create_dir_all(user_dir(&home)).unwrap();
+        let spath = settings_path(&home);
+        let own = r#"{ "window.title": "${activeEditorLong} - mine", "editor.fontSize": 15 }"#;
+        fs::write(&spath, own).unwrap();
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], "${activeEditorLong} - mine", "no label: the person's title stays");
+        remove_config(&home).unwrap();
+        assert_eq!(read(&spath), serde_json::from_str::<Value>(own).unwrap(), "and survives sign out");
+
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        write_config(&home, &models(), &labelled("ITAR Allowed")).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], "ITAR Allowed${separator}${rootName}${separator}${activeEditorShort}");
+        assert_eq!(read_mark(&home)["previous"], "${activeEditorLong} - mine", "remembered before it is replaced");
+        // A changed label keeps what it first replaced.
+        write_config(&home, &models(), &labelled("CUI: Program A")).unwrap();
+        assert_eq!(read_mark(&home)["previous"], "${activeEditorLong} - mine");
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], "${activeEditorLong} - mine", "the label removed: the person's title is back");
+        assert_eq!(read(&spath)["editor.fontSize"], 15);
+        assert!(!marker_path(&home).exists(), "and the record goes");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_persons_own_window_title_comes_back_at_sign_out_and_theirs_wins_after_a_change() {
+        let home = temp_home("own-title-restore");
+        fs::create_dir_all(user_dir(&home)).unwrap();
+        let spath = settings_path(&home);
+        let labelled = Target { label: Some("ITAR Allowed".into()), ..Target::default() };
+        fs::write(&spath, r#"{ "window.title": "mine" }"#).unwrap();
+        write_config(&home, &models(), &labelled).unwrap();
+        remove_config(&home).unwrap();
+        assert_eq!(read(&spath), json!({ "window.title": "mine" }), "sign out (and VS Code turned off) puts it back");
+        assert!(!marker_path(&home).exists());
+
+        // The person edits the title while a label is set: the next launch
+        // with the label remembers the new one, and removing the label puts
+        // that one back.
+        write_config(&home, &models(), &labelled).unwrap();
+        let mut s = read(&spath).as_object().cloned().unwrap();
+        s.insert(TITLE_KEY.into(), json!("edited"));
+        fs::write(&spath, Value::Object(s).to_string()).unwrap();
+        write_config(&home, &models(), &labelled).unwrap();
+        assert_eq!(read_mark(&home)["previous"], "edited");
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], "edited");
+
+        // Edited after the launcher's write and no label since: theirs stays.
+        write_config(&home, &models(), &labelled).unwrap();
+        let mut s = read(&spath).as_object().cloned().unwrap();
+        s.insert(TITLE_KEY.into(), json!("newer"));
+        fs::write(&spath, Value::Object(s).to_string()).unwrap();
+        write_config(&home, &models(), &Target::default()).unwrap();
+        assert_eq!(read(&spath)[TITLE_KEY], "newer");
+        assert!(!marker_path(&home).exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_launchers_title_is_found_by_its_record_even_if_the_check_tightens() {
+        // A title in the record is ours whatever the label held; without a
+        // record the shape decides, without valid_label.
+        let odd = "Label!${separator}${rootName}${separator}${activeEditorShort}";
+        let mut mark = Map::new();
+        mark.insert("title".into(), json!("anything"));
+        assert!(is_our_title(&json!("anything"), &mark));
+        assert!(is_our_title(&json!(odd), &Map::new()));
+        let mut doc = Map::new();
+        doc.insert(TITLE_KEY.into(), json!("anything"));
+        assert!(set_title(&mut doc, None, &mark).is_empty());
+        assert!(doc.is_empty());
+    }
+
+    #[test]
+    fn a_label_cannot_reach_vs_codes_title_variables() {
+        // Every character a label may hold: none starts or ends a variable.
+        let allowed: String = ('\u{0}'..='\u{7f}').filter(|c| models::valid_label(&format!("a{c}"))).collect();
+        assert!(!allowed.contains(['$', '{', '}']), "{allowed}");
+        assert!(!models::valid_label("${rootName}") && !models::valid_label("a$b"));
+        let none = Map::new();
+        assert!(is_our_title(&json!(title("ITAR Allowed, No CUI")), &none));
+        assert!(!is_our_title(&json!(TITLE_REST), &none), "no label in front");
+        assert!(!is_our_title(&json!("${dirty}${separator}${rootName}${separator}${activeEditorShort}"), &none), "a person's own variables");
+        assert!(!is_our_title(&json!("${activeEditorShort}"), &none));
     }
 
     #[test]

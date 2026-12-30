@@ -257,7 +257,9 @@ fn provider(models_json: &Value, list: &[(String, models::Detail)], t: &Target) 
     let rows: Map<String, Value> = list.iter().map(|(id, d)| (id.clone(), entry(models_json, id, d, t))).collect();
     json!({
         "npm": "@ai-sdk/openai-compatible",
-        "name": "Consus Gateway",
+        // The org's label, when it set one. The launcher finds its provider
+        // by its key (PROVIDER), never by this name.
+        "name": t.label_or(models::PROVIDER_NAME),
         "options": {
             "baseURL": t.v1(),
             "headers": { "x-api-key": "{env:CONSUS_API_KEY}" },
@@ -466,6 +468,30 @@ mod tests {
         assert_eq!(doc["model"], "consus/claude-opus-5-5:itar");
         assert_eq!(doc["small_model"], "consus/claude-haiku-4-5:itar");
         assert_eq!(doc["permission"], json!({ "webfetch": "deny", "websearch": "deny" }), "closed by default");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_providers_name_is_the_orgs_label_set_changed_and_removed() {
+        let home = temp_home("label");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        let written = |t: &Target| {
+            write(&home, &models, t).unwrap();
+            fs::read_to_string(config_path(&home)).unwrap()
+        };
+        let plain = written(&Target::default());
+        assert_eq!(read(&config_path(&home))["provider"]["consus"]["name"], "Consus Gateway", "no label: as before");
+        let set = written(&labelled("ITAR Allowed, No CUI"));
+        assert_eq!(read(&config_path(&home))["provider"]["consus"]["name"], "ITAR Allowed, No CUI");
+        assert_eq!(set.replace("ITAR Allowed, No CUI", "Consus Gateway"), plain, "the name is the only change");
+        let changed = written(&labelled("CUI: Program A"));
+        assert!(changed.contains("\"CUI: Program A\"") && !changed.contains("ITAR Allowed"));
+        assert_eq!(written(&Target::default()), plain, "removed: byte for byte the file without one");
+        written(&labelled("CUI: Program A"));
+        remove_config(&home).unwrap();
+        let left = fs::read_to_string(config_path(&home)).unwrap_or_default();
+        assert!(!left.contains("Program A") && !left.contains("\"consus\""), "sign out finds it by its key: {left}");
         let _ = fs::remove_dir_all(&home);
     }
 

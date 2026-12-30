@@ -240,6 +240,11 @@ fn write_entry(home: &Path, helper: &Path, models: &Value, t: &Target, copy: boo
     entry.insert("inferenceCredentialHelper".into(), json!(helper.to_string_lossy()));
     entry.insert("inferenceModels".into(), json!(picked));
     entry.extend(policy.claude_desktop_variant(t.web_access));
+    // The org's label, when it set one, is the banner's text; the rest of
+    // the banner, and the text without a label, are the document's.
+    if let (Some(label), Some(banner)) = (&t.label, entry.get_mut("banner").and_then(Value::as_object_mut)) {
+        banner.insert("text".into(), json!(label));
+    }
     // The connectors the org turned on (Slack: the org's Slack app, with
     // its write tools blocked), then the servers it wrote itself, as given.
     // The entry is rewritten whole, so one the org turned off is gone at the
@@ -440,6 +445,36 @@ mod tests {
         assert!(!has_claude_desktop(&copy_home), "removed as the one copy's is");
         for h in [home, copy_home] {
             let _ = fs::remove_dir_all(h);
+        }
+    }
+
+    #[test]
+    fn the_orgs_label_is_the_banner_text_and_goes_when_it_does() {
+        let models = json!([{ "id": "consus/claude-sonnet-5:itar" }]);
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        for copy in [false, true] {
+            let (home, lib) = library(if copy { "label-copy" } else { "label" }, r#"{ "appliedId": null, "entries": [] }"#);
+            let path = lib.join(format!("{ENTRY_ID}.json"));
+            let write = |t: &Target| {
+                write_entry(&home, Path::new("/x/helper"), &models, t, copy).unwrap();
+                fs::read_to_string(&path).unwrap()
+            };
+            let plain = write(&Target::default());
+            let entry: Value = serde_json::from_str(&plain).unwrap();
+            assert_eq!(entry["banner"]["text"], "Runs on the Consus gateway.", "no label: the document's text");
+            assert_eq!(entry["banner"], crate::policy::policy().claude_desktop_static()["banner"]);
+
+            let set = write(&labelled("ITAR Allowed, No CUI"));
+            let entry: Value = serde_json::from_str(&set).unwrap();
+            assert_eq!(entry["banner"]["text"], "ITAR Allowed, No CUI");
+            assert_eq!(entry["banner"]["backgroundColor"], "#E4DCBE", "the rest of the banner stays");
+            assert_eq!(set.replace("ITAR Allowed, No CUI", "Runs on the Consus gateway."), plain, "the text is the only change");
+
+            let changed = write(&labelled("CUI: Program A"));
+            assert_eq!(serde_json::from_str::<Value>(&changed).unwrap()["banner"]["text"], "CUI: Program A");
+            assert!(!changed.contains("ITAR Allowed"), "the old label is gone");
+            assert_eq!(write(&Target::default()), plain, "removed: byte for byte the entry without one");
+            let _ = fs::remove_dir_all(&home);
         }
     }
 

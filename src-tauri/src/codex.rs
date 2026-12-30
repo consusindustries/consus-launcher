@@ -100,7 +100,7 @@ pub fn catalog(bundled: &Value, models_json: &Value, t: &Target) -> Vec<Value> {
             let o = m.as_object_mut()?;
             o.insert("slug".into(), json!(id));
             o.insert("display_name".into(), json!(name));
-            o.insert("description".into(), json!("Consus Gateway"));
+            o.insert("description".into(), json!(t.label_or(models::PROVIDER_NAME)));
             o.insert("visibility".into(), json!("list"));
             o.insert("context_window".into(), json!(ctx));
             o.insert("max_context_window".into(), json!(ctx));
@@ -285,6 +285,39 @@ mod tests {
             list[1]["supported_reasoning_levels"].as_array().unwrap().iter().map(|l| l["effort"].as_str().unwrap()).collect();
         assert_eq!(efforts, ["low", "medium", "high"]);
         assert_eq!(list[0]["display_name"], "GPT-5.6 Terra (ITAR)");
+    }
+
+    #[test]
+    fn each_models_description_is_the_orgs_label_else_consus_gateway() {
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let descriptions = |t: &Target| -> Vec<String> {
+            catalog(&bundled(), &models, t).iter().map(|m| m["description"].as_str().unwrap().to_string()).collect()
+        };
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        assert_eq!(descriptions(&Target::default()), ["Consus Gateway", "Consus Gateway"]);
+        assert_eq!(descriptions(&labelled("ITAR Allowed, No CUI")), ["ITAR Allowed, No CUI", "ITAR Allowed, No CUI"]);
+        let plain = catalog(&bundled(), &models, &Target::default());
+        let mut set = catalog(&bundled(), &models, &labelled("ITAR Allowed, No CUI"));
+        for m in &mut set {
+            m["description"] = json!("Consus Gateway");
+        }
+        assert_eq!(set, plain, "the description is the only change");
+
+        // Codex CLI's own config.toml and catalog file: set, changed, removed.
+        let home = temp_home("label");
+        let write = |t: &Target| {
+            write_config(&home, &models, Some(&bundled()), t, Some(Path::new("/x/helper"))).unwrap();
+            (fs::read_to_string(config_path(&home)).unwrap(), fs::read_to_string(catalog_path(&home)).unwrap())
+        };
+        let (toml, cat) = write(&Target::default());
+        let (toml_set, cat_set) = write(&labelled("ITAR Allowed, No CUI"));
+        assert!(toml_set.contains("name = \"ITAR Allowed, No CUI\"") && cat_set.contains("\"description\": \"ITAR Allowed, No CUI\""));
+        assert_eq!(toml_set.replace("ITAR Allowed, No CUI", "Consus Gateway"), toml);
+        assert_eq!(cat_set.replace("ITAR Allowed, No CUI", "Consus Gateway"), cat);
+        let (toml_changed, cat_changed) = write(&labelled("CUI: Program A"));
+        assert!(!toml_changed.contains("ITAR Allowed") && !cat_changed.contains("ITAR Allowed"), "the old label is gone");
+        assert_eq!(write(&Target::default()), (toml, cat), "removed: byte for byte the files without one");
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

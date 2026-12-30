@@ -368,6 +368,20 @@ pub fn person_pins(lookup: impl Fn(&str) -> Option<String>) -> Vec<(String, Stri
     PERSON_ENV.iter().map(|(k, safe)| (k.to_string(), lookup(k).unwrap_or_else(|| safe.to_string()))).collect()
 }
 
+/// The org's label as Claude Code's status line, a row under the prompt box
+/// (checked on macOS, Claude Code 2.1.352; a status line in --settings wins
+/// over the person's own). Claude Code runs the command through a shell
+/// (Git Bash or PowerShell on Windows), and `echo '…'` prints the text in
+/// each; a label holds no quote, so the single quotes carry it as it is.
+/// Only in the --settings file, which each session gets anew and sign out
+/// deletes, never in settings.json: the person's own status line there
+/// comes back once the label is gone. Empty without a label.
+pub fn label_settings(t: &Target) -> Map<String, Value> {
+    t.checked_label()
+        .map(|l| Map::from_iter([("statusLine".to_string(), json!({ "type": "command", "command": format!("echo '{l}'") }))]))
+        .unwrap_or_default()
+}
+
 /// The --settings file a session starts with. Settings given there outrank
 /// a folder's .claude/settings.json and settings.local.json, and Claude
 /// Code reads them once, at start. It holds the launcher's keys (the same
@@ -387,6 +401,7 @@ pub fn session_settings(helper: &Path, models_json: &Value, t: &Target, locked: 
         if let Some(sandbox) = sandbox {
             doc.insert("sandbox".into(), sandbox);
         }
+        doc.extend(label_settings(t));
     }
     env.extend(PINNED_ENV.iter().map(|(k, v)| (k.to_string(), json!(v))));
     env.extend(person.iter().map(|(k, v)| (k.clone(), json!(v))));
@@ -1146,6 +1161,59 @@ mod tests {
         assert_eq!(locked.as_object().unwrap().keys().collect::<Vec<_>>(), ["env"]);
         assert_eq!(locked["env"].as_object().unwrap().len(), PINNED_ENV.len());
         assert!(locked["env"].get("ANTHROPIC_BASE_URL").is_none());
+    }
+
+    #[test]
+    fn the_orgs_label_is_each_sessions_status_line_set_changed_and_removed() {
+        let listing: Value = serde_json::from_str(MODELS).unwrap();
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        let session = |t: &Target| session_settings(&helper(), &listing, t, false, &[]).unwrap();
+        let plain = session(&Target::default());
+        assert!(plain.get("statusLine").is_none(), "no label: no status line");
+        assert!(label_settings(&Target::default()).is_empty(), "and the Windows tile passes no --settings");
+
+        let set = session(&labelled("ITAR Allowed, No CUI"));
+        assert_eq!(set["statusLine"], json!({ "type": "command", "command": "echo 'ITAR Allowed, No CUI'" }));
+        let mut without = set.clone();
+        without.as_object_mut().unwrap().remove("statusLine");
+        assert_eq!(without, plain, "the status line is the only change");
+        assert_eq!(Value::Object(label_settings(&labelled("ITAR Allowed, No CUI"))), json!({ "statusLine": set["statusLine"] }));
+        assert_eq!(session(&labelled("CUI: Program A"))["statusLine"]["command"], "echo 'CUI: Program A'");
+
+        // One that slipped past the settings' check is no label.
+        for bad in ["it's", "a\"b", "$(id)", "a\nb", ""] {
+            assert_eq!(session(&labelled(bad)), plain, "{bad:?}");
+            assert!(label_settings(&labelled(bad)).is_empty());
+        }
+        // Under the organization's lock, the pins alone, label or not.
+        let locked = session_settings(&helper(), &listing, &labelled("ITAR Allowed"), true, &[]).unwrap();
+        assert_eq!(locked.as_object().unwrap().keys().collect::<Vec<_>>(), ["env"]);
+
+        // Removed: the session file is byte for byte the one without a label;
+        // settings.json never carries it; sign out takes the files.
+        let home = temp_home("label");
+        let before = write_session_settings(&home, &plain).unwrap();
+        let labelled_file = write_session_settings(&home, &set).unwrap();
+        assert_ne!(before, labelled_file);
+        let after = write_session_settings(&home, &session(&Target::default())).unwrap();
+        assert_eq!((after.clone(), fs::read(&after).unwrap()), (before.clone(), fs::read(&before).unwrap()));
+        write_settings(&home, &helper(), &listing, &Target::default()).unwrap();
+        let settings = fs::read(settings_path(&home)).unwrap();
+        write_settings(&home, &helper(), &listing, &labelled("ITAR Allowed, No CUI")).unwrap();
+        assert_eq!(fs::read(settings_path(&home)).unwrap(), settings, "settings.json is the same with a label");
+        remove_settings(&home).unwrap();
+        assert!(!labelled_file.exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_line_prints_every_character_a_label_may_hold() {
+        let label = "ITAR Allowed, No CUI: A/B_2.0 - Lab";
+        let t = Target { label: Some(label.into()), ..Target::default() };
+        let command = label_settings(&t)["statusLine"]["command"].as_str().unwrap().to_string();
+        let out = std::process::Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{label}\n"));
     }
 
     #[test]

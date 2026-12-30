@@ -85,6 +85,16 @@
 //   `tools.web_search.enabled = false` (global-settings.ts:40-45,368-380)
 //   turns it off in the file as well, under either web-access value.
 //
+// The org's label: Cline names a provider from <data>/settings/models.json,
+// its registry of custom providers, which Cline's own menus write too. With
+// a label the launcher puts one entry there, `openai-compatible` with the
+// label as its name (models_entry), records it in MARKER, and takes it out
+// when the label goes, at sign-out, or when Cline is turned off. Any other
+// provider in the file stays. Without a label and nothing recorded the file
+// is not read. Checked on macOS, Cline 3.0.77: /model and /settings show
+// the label as the provider, and a request's body is byte for byte the one
+// without it.
+//
 // The hub. Cline 3.0.76 runs sessions through a background "hub" daemon
 // when one is up, and starts one, detached, when none is
 // (spawnDetachedHubServer, sdk/packages/core/src/hub/daemon/index.ts:521-543:
@@ -144,6 +154,8 @@ const TOKEN_SOURCES: [&str; 3] = ["manual", "oauth", "migration"];
 /// What the launcher, not the person, put in global-settings.json: the
 /// top-level keys, the names in `disabledTools`, and the names under `tools`.
 const MARKER: &str = ".consus-launcher.json";
+/// The record's list of the providers the launcher put in models.json.
+const MODELS_KEY: &str = "models";
 
 pub fn profile_dir(home: &Path) -> PathBuf {
     home.join(PROFILE_DIR)
@@ -165,6 +177,12 @@ fn providers_path(home: &Path) -> PathBuf {
 
 fn global_settings_path(home: &Path) -> PathBuf {
     settings_dir(home).join("global-settings.json")
+}
+
+/// Cline's own registry of providers and their names, beside providers.json
+/// (resolveModelsRegistryPath, local-provider-registry.ts:127-129).
+fn models_path(home: &Path) -> PathBuf {
+    settings_dir(home).join("models.json")
 }
 
 /// global-settings.json as an object, empty when it is missing or blank.
@@ -267,7 +285,121 @@ fn settle(doc: &mut Map<String, Value>, mark: &Map<String, Value>, want: &Wanted
             out.insert(k.into(), json!(names));
         }
     }
+    // models.json's part of the record is settle_models', kept as it is.
+    if let Some(m) = mark.get(MODELS_KEY) {
+        out.insert(MODELS_KEY.into(), m.clone());
+    }
     out
+}
+
+/// Writes the record, or removes it when there is nothing left in it.
+fn write_mark(home: &Path, mark: Map<String, Value>) -> Result<(), String> {
+    let marker = settings_dir(home).join(MARKER);
+    if !mark.is_empty() {
+        return write_object(&marker, mark);
+    }
+    match fs::remove_file(&marker) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", marker.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the record says the launcher's entry is in models.json.
+fn models_recorded(mark: &Map<String, Value>) -> bool {
+    strings(mark.get(MODELS_KEY)).iter().any(|p| p == PROVIDER)
+}
+
+/// models.json as an object, empty when it is missing or blank. An error
+/// for anything but Cline's envelope (version 1, a `providers` object):
+/// Cline reads such a file as empty and would overwrite it on its next save.
+fn read_models(path: &Path) -> Result<Map<String, Value>, String> {
+    let refuse = || format!("{} is not a Cline models file (version 1) the launcher understands, so it was left as it is.", path.display());
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(t) if t.trim().is_empty() => Ok(Map::new()),
+        Ok(t) => match serde_json::from_str::<Value>(&t) {
+            Ok(Value::Object(o)) if o.get("version").is_some_and(|v| v.as_u64() == Some(1)) && o.get("providers").is_some_and(Value::is_object) => Ok(o),
+            _ => Err(refuse()),
+        },
+    }
+}
+
+/// models.json, when the launcher has something to do there: a label to
+/// show, or an entry it recorded to take out. None otherwise, so without a
+/// label the file is not even read.
+fn models_to_settle(home: &Path, label: Option<&str>) -> Result<Option<Map<String, Value>>, String> {
+    if label.is_none() && !models_recorded(&read_mark(home)) {
+        return Ok(None);
+    }
+    read_models(&models_path(home)).map(Some)
+}
+
+/// The launcher's entry in models.json: the built-in provider, named with
+/// the org's label. Cline uses a stored entry's name only with a baseUrl
+/// beside it (isCompleteProviderMetadata, sdk/packages/core/src/services/
+/// providers/local-provider-registry.ts:325-332), and the entry then
+/// replaces the provider's model list (registerCustomProvider, :590-644; Cline 3.0.77),
+/// so it lists this key's models, as Cline's own writer stores them
+/// (buildProviderModels, local-provider-service.ts:369-385: id and name
+/// only). The CLI's requests take model info from the list it resolves
+/// itself and from providers.json, not from this entry
+/// (apps/cli/src/main.ts:1100-1118, resolveKnownModelsFromConfig in
+/// handler-factory.ts:103-139), so with or without it a request is the
+/// same. Limits or capabilities written here would reach only side paths
+/// (the compaction summarizer's fallback, summarize-conversation.ts:83-87)
+/// and change them, so none are.
+fn models_entry(label: &str, t: &Target, ids: &[String]) -> Value {
+    let models: Map<String, Value> = ids.iter().map(|id| (id.clone(), json!({ "id": id, "name": id }))).collect();
+    json!({ "provider": { "name": label, "baseUrl": t.v1() }, "models": models })
+}
+
+/// Puts `entry` into models.json (`before`, as read), or with None takes the
+/// launcher's out, leaving every other provider. The record names the entry
+/// before it is written and stops naming it once it is gone, so none is ever
+/// left unrecorded. A file left with no provider is removed: the launcher
+/// wrote it, or Cline reads its absence the same way.
+fn settle_models(home: &Path, before: Map<String, Value>, entry: Option<Value>) -> Result<(), String> {
+    let path = models_path(home);
+    let adding = entry.is_some();
+    // An `openai-compatible` entry the record does not name is the
+    // person's (Cline's own menus write it): never overwritten or removed,
+    // and Cline goes without the label.
+    let theirs = before.get("providers").and_then(|p| p.get(PROVIDER)).is_some();
+    if theirs && !models_recorded(&read_mark(home)) {
+        if adding {
+            eprintln!("cline: label not shown: models.json already has an {PROVIDER} entry the launcher did not write");
+        }
+        return Ok(());
+    }
+    let mut doc = before.clone();
+    if let Some(e) = entry {
+        if doc.is_empty() {
+            doc.insert("version".into(), json!(1));
+            doc.insert("providers".into(), json!({}));
+        }
+        doc["providers"].as_object_mut().expect("checked by read_models").insert(PROVIDER.into(), e);
+    } else if let Some(p) = doc.get_mut("providers").and_then(Value::as_object_mut) {
+        p.remove(PROVIDER);
+    }
+    let mut mark = read_mark(home);
+    if adding && !models_recorded(&mark) {
+        mark.insert(MODELS_KEY.into(), json!([PROVIDER]));
+        write_mark(home, mark.clone())?;
+    }
+    if doc != before {
+        let empty = doc.get("providers").and_then(Value::as_object).is_some_and(Map::is_empty)
+            && doc.keys().all(|k| k == "version" || k == "providers");
+        if empty {
+            fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        } else {
+            write_object(&path, doc)?;
+        }
+    }
+    if !adding && mark.remove(MODELS_KEY).is_some() {
+        write_mark(home, mark)?;
+    }
+    Ok(())
 }
 
 /// The launcher's record of what it added; empty when there is none.
@@ -414,6 +546,8 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     let path = providers_path(home);
     let mut doc = read_providers(&path)?;
     let global_before = read_global(&global_settings_path(home))?;
+    let label = t.checked_label();
+    let models_before = models_to_settle(home, label)?;
     if doc.is_empty() {
         // A new file follows Cline's own key order.
         doc.insert("version".into(), json!(1));
@@ -455,15 +589,25 @@ pub fn write_config(home: &Path, models_json: &Value, t: &Target) -> Result<(), 
     let old = read_mark(home);
     let mut global = global_before.clone();
     let mark = settle(&mut global, &old, &wanted(t.web_access));
-    write_global(home, &global_before, global, &old, mark)
+    write_global(home, &global_before, global, &old, mark)?;
+    // The org's label as the provider's name in /model and /settings; with
+    // none, only an entry the launcher recorded is taken out.
+    match models_before {
+        Some(before) => settle_models(home, before, label.map(|l| models_entry(l, t, &ids))),
+        None => Ok(()),
+    }
 }
 
 /// Removes the launcher's provider entry (and lastUsedProvider when it names
-/// it) and what it added to global-settings.json; leaves every other
+/// it), what it added to global-settings.json, and its entry in models.json
+/// (the label); leaves every other
 /// provider and setting, and the profile folder with its sessions. A file
 /// the launcher cannot read does not keep the other from being cleaned.
 pub fn remove_config(home: &Path) -> Result<(), String> {
-    let global = undo_global(home);
+    // Before the rest of the record goes: a models.json the launcher cannot
+    // read keeps its entry recorded for the next try.
+    let models = models_to_settle(home, None).and_then(|b| b.map_or(Ok(()), |b| settle_models(home, b, None)));
+    let global = undo_global(home).and(models);
     let path = providers_path(home);
     let mut doc = read_providers(&path)?;
     let removed = doc.get_mut("providers").and_then(Value::as_object_mut).and_then(|p| p.remove(PROVIDER)).is_some();
@@ -742,6 +886,151 @@ mod tests {
         assert!(remove_config(&home).is_err());
         assert!(read(&providers_path(&home))["providers"].get("openai-compatible").is_none());
         let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A file as written, without the time Cline's schema wants in each
+    /// provider entry, which differs between any two writes.
+    fn timeless(p: &Path) -> Value {
+        let mut v = read(p);
+        for e in v["providers"].as_object_mut().unwrap().values_mut() {
+            e.as_object_mut().unwrap().remove("updatedAt");
+        }
+        v
+    }
+
+    fn labelled(l: &str) -> Target {
+        Target { label: Some(l.into()), ..Target::default() }
+    }
+
+    #[test]
+    fn the_orgs_label_names_the_provider_set_changed_and_removed() {
+        let home = temp_home("label");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let mpath = models_path(&home);
+        write_config(&home, &models, &Target::default()).unwrap();
+        assert!(!mpath.exists(), "no label: no models.json");
+        let (providers, global) = (timeless(&providers_path(&home)), fs::read(global_settings_path(&home)).unwrap());
+        let mark = fs::read(settings_dir(&home).join(MARKER)).unwrap();
+
+        write_config(&home, &models, &labelled("ITAR Allowed, No CUI")).unwrap();
+        assert_eq!(
+            read(&mpath),
+            json!({ "version": 1, "providers": { "openai-compatible": {
+                "provider": { "name": "ITAR Allowed, No CUI", "baseUrl": "https://api.consus.io/v1" },
+                "models": {
+                    "claude-opus-5:itar": { "id": "claude-opus-5:itar", "name": "claude-opus-5:itar" },
+                    "claude-opus-5-5:itar": { "id": "claude-opus-5-5:itar", "name": "claude-opus-5-5:itar" },
+                    "gpt-5.4:itar": { "id": "gpt-5.4:itar", "name": "gpt-5.4:itar" }
+                } } } })
+        );
+        assert_eq!((timeless(&providers_path(&home)), fs::read(global_settings_path(&home)).unwrap()), (providers.clone(), global.clone()), "the rest is as without a label");
+        assert_eq!(read_mark(&home)[MODELS_KEY], json!(["openai-compatible"]));
+
+        write_config(&home, &models, &labelled("CUI: Program A")).unwrap();
+        assert_eq!(read(&mpath)["providers"]["openai-compatible"]["provider"]["name"], "CUI: Program A");
+        assert!(!fs::read_to_string(&mpath).unwrap().contains("ITAR Allowed"));
+
+        write_config(&home, &models, &Target::default()).unwrap();
+        assert!(!mpath.exists(), "removed: the file the launcher wrote goes");
+        assert_eq!(fs::read(settings_dir(&home).join(MARKER)).unwrap(), mark, "and the record is as without a label");
+        assert_eq!(timeless(&providers_path(&home)), providers);
+
+        // Sign out with a label set takes the entry and the record.
+        write_config(&home, &models, &labelled("CUI: Program A")).unwrap();
+        remove_config(&home).unwrap();
+        assert!(!mpath.exists());
+        assert!(!settings_dir(&home).join(MARKER).exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_openai_compatible_entry_of_the_persons_own_is_never_touched() {
+        let home = temp_home("label-their-entry");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let mpath = models_path(&home);
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        let theirs = json!({ "version": 1, "providers": { "openai-compatible": { "provider": { "name": "My Proxy", "baseUrl": "http://localhost:4000/v1" }, "models": { "m": { "id": "m", "name": "m", "contextWindow": 32000 } } } } }).to_string();
+        fs::write(&mpath, &theirs).unwrap();
+        write_config(&home, &models, &labelled("ITAR Allowed, No CUI")).unwrap();
+        assert_eq!(fs::read_to_string(&mpath).unwrap(), theirs, "not overwritten: Cline goes without the label");
+        assert!(read_mark(&home).get(MODELS_KEY).is_none(), "and not recorded as the launcher's");
+        write_config(&home, &models, &Target::default()).unwrap();
+        remove_config(&home).unwrap();
+        assert_eq!(fs::read_to_string(&mpath).unwrap(), theirs, "nor removed, with no label or at sign out");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_provider_the_person_added_in_models_json_stays() {
+        let home = temp_home("label-theirs");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let mpath = models_path(&home);
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        let theirs = json!({ "version": 1, "providers": { "local": { "provider": { "name": "My Ollama", "baseUrl": "http://localhost:11434/v1" }, "models": { "qwen": { "id": "qwen", "name": "qwen" } } } } });
+        fs::write(&mpath, theirs.to_string()).unwrap();
+
+        write_config(&home, &models, &Target::default()).unwrap();
+        assert_eq!(fs::read_to_string(&mpath).unwrap(), theirs.to_string(), "no label: not even rewritten");
+        write_config(&home, &models, &labelled("ITAR Allowed, No CUI")).unwrap();
+        let doc = read(&mpath);
+        assert_eq!(doc["providers"]["local"], theirs["providers"]["local"]);
+        assert_eq!(doc["providers"]["openai-compatible"]["provider"]["name"], "ITAR Allowed, No CUI");
+        write_config(&home, &models, &Target::default()).unwrap();
+        assert_eq!(read(&mpath), theirs, "the label removed: theirs alone");
+        write_config(&home, &models, &labelled("ITAR Allowed, No CUI")).unwrap();
+        remove_config(&home).unwrap();
+        assert_eq!(read(&mpath), theirs, "and at sign out");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_label_that_slipped_past_the_check_is_no_label() {
+        let home = temp_home("label-bad");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        for bad in ["it's", "a\"b", "x".repeat(61).as_str(), ""] {
+            write_config(&home, &models, &labelled(bad)).unwrap();
+            assert!(!models_path(&home).exists(), "{bad:?}");
+            assert!(read_mark(&home).get(MODELS_KEY).is_none());
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_models_file_cline_would_read_as_empty_is_left_as_it_is() {
+        let home = temp_home("label-unreadable");
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let mpath = models_path(&home);
+        fs::create_dir_all(settings_dir(&home)).unwrap();
+        for bad in ["[1]", "{ \"version\": 2, \"providers\": {} }", "{ \"version\": 1 }", "{ torn"] {
+            fs::write(&mpath, bad).unwrap();
+            // Without a label it is not the launcher's to read.
+            write_config(&home, &models, &Target::default()).unwrap();
+            let err = write_config(&home, &models, &labelled("ITAR Allowed")).unwrap_err();
+            assert!(err.contains("not a Cline models file"), "{err}");
+            assert_eq!(fs::read_to_string(&mpath).unwrap(), bad);
+            assert!(read_mark(&home).get(MODELS_KEY).is_none());
+        }
+        // Recorded, then unreadable at sign out: the rest goes, the record
+        // keeps the entry for the next try, and the error is reported.
+        fs::remove_file(&mpath).unwrap();
+        write_config(&home, &models, &labelled("ITAR Allowed")).unwrap();
+        fs::write(&mpath, "{ torn").unwrap();
+        assert!(remove_config(&home).is_err());
+        assert_eq!(read_mark(&home), {
+            let mut m = Map::new();
+            m.insert(MODELS_KEY.into(), json!(["openai-compatible"]));
+            m
+        });
+        assert!(read(&providers_path(&home))["providers"].get("openai-compatible").is_none());
+        assert_eq!(read(&global_settings_path(&home)), json!({}));
+        fs::write(&mpath, models_file_with_ours()).unwrap();
+        remove_config(&home).unwrap();
+        assert!(!mpath.exists() && !settings_dir(&home).join(MARKER).exists(), "and the next try finishes it");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    fn models_file_with_ours() -> String {
+        json!({ "version": 1, "providers": { "openai-compatible": { "provider": { "name": "ITAR Allowed", "baseUrl": "https://api.consus.io/v1" } } } }).to_string()
     }
 
     #[test]

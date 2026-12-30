@@ -2,6 +2,10 @@
 
 What changed in each release. Each release's GitHub page shows its section.
 
+## Unreleased
+
+- Your organization's label (`Label`, or set in the Consus portal; for example "ITAR Allowed, No CUI") is shown in the tools the launcher sets up: as Claude Desktop's banner, as the provider's name in ChatGPT and Codex and under each model in their model picker, as OpenCode's and Cline's provider name, as a status line under Claude Code's prompt, as a line in Pi's footer, and at the start of the window title in the launcher's VS Code (re-applied at each launch, not a lock; a title of your own that it replaces comes back when the label goes). 1 to 60 letters, digits, spaces and `. , : _ / -`, starting with a letter or a digit. From device management an invalid label is an error, as any invalid setting there; from the portal it is ignored. VS Code's model group keeps the name "Consus Gateway". A new, changed or removed label shows the next time each app is opened from the launcher, since that is when the launcher rewrites the app's settings; sign out and turning a tool off also take out what the label added. Without a label every tool's settings and command line are exactly as before. The Account view lists it with the other settings.
+
 ## v1.12.0 (2026-12-29)
 
 - The launcher's window can always be found. It is no longer pinned behind other windows while a tool runs: the Dock or taskbar icon, Cmd-Tab or Alt-Tab, and opening the app again each bring it back, and on Windows a second start brings the running launcher forward. A launched tool still comes to the front once; on macOS, click its tile to bring it forward again (on Windows, only VS Code's).

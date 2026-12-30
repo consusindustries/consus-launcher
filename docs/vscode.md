@@ -87,6 +87,16 @@ All under `~/.vscode-consus-gateway/data/User/` (`%USERPROFILE%` on Windows):
   - `chat.utilityModel` and `chat.utilitySmallModel`: the first Sonnet and the first
     Haiku, else the default model, as `customendpoint/<id>`. That is the form VS Code
     1.147 stores for these settings.
+  - `window.title`, only while the org has a label (`Label`): the label, then
+    `${separator}${rootName}${separator}${activeEditorShort}` written literally (a label
+    cannot hold `$`, `{` or `}`). Checked on macOS, VS Code 1.147: the command center shows
+    "ITAR Allowed, No CUI — my-project — README.md"; not yet seen on Windows. It replaces
+    a title of the person's own while a label is set, after keeping it in the launcher's
+    record (`~/.vscode-consus-gateway/.consus-launcher.json`), and puts it back when the
+    label goes, at sign out, or when VS Code is turned off; with none, it removes only a
+    title it wrote, so VS Code's default applies. A changed or removed label shows the next
+    time VS Code is opened from the launcher. It is re-applied at each launch, not locked:
+    device management cannot pin it.
 
   A file VS Code cannot parse as plain JSON (VS Code allows comments) is an error, and
   neither file is written.

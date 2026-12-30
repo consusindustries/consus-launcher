@@ -254,6 +254,13 @@ pub fn write_config_at(path: &Path, models_json: &Value, extra: &Table, t: &Targ
         .and_then(Item::as_table_like_mut)
     {
         set_leaf(consus, "base_url", value(t.v1()));
+        // The org's label, when it set one, is the provider's name; without
+        // one the template's stays. The launcher knows its provider by the
+        // table and its env_http_headers (launcher_wrote), never by this
+        // name, so a changed or removed label is replaced like any value.
+        if let Some(label) = &t.label {
+            set_leaf(consus, "name", value(label.as_str()));
+        }
         consus.remove("http_headers");
         if let Some(h) = helper {
             // Run directly, not through a shell, so the path needs no quoting.
@@ -774,6 +781,50 @@ followUpQueueMode = "steer"
         }
         assert!(!out.contains("computer_use"), "template key inside a shared table is removed");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_orgs_label_is_the_providers_name_set_changed_and_removed() {
+        let models: Value = serde_json::from_str(MODELS).unwrap();
+        let labelled = |l: &str| Target { label: Some(l.into()), ..Target::default() };
+        let work = Path::new("/Users/x/Consus/ChatGPT");
+        // ChatGPT's own file over a person's config, and the dual-mode copy's.
+        for (tag, extra, start) in [("label", extra(None), EXISTING), ("label-copy", copy_extra(None, work), "")] {
+            let home = temp_home(tag);
+            let path = config_path(&home);
+            let write = |t: &Target| {
+                fs::write(&path, start).unwrap();
+                write_config_at(&path, &models, &extra, t, Some(helper())).unwrap();
+                fs::read_to_string(&path).unwrap()
+            };
+            let plain = write(&Target::default());
+            let name = |text: &str| text.parse::<DocumentMut>().unwrap()["model_providers"]["consus"]["name"].as_str().map(String::from);
+            assert_eq!(name(&plain).as_deref(), Some("Consus Gateway"), "{tag}: no label, the template's name");
+
+            let set = write(&labelled("ITAR Allowed, No CUI"));
+            assert_eq!(name(&set).as_deref(), Some("ITAR Allowed, No CUI"));
+            assert_eq!(set.replace("ITAR Allowed, No CUI", "Consus Gateway"), plain, "{tag}: the name is the only change");
+            assert!(launcher_wrote(&set.parse().unwrap()), "still the launcher's provider");
+
+            // Rewritten over the labelled file, as each launch does.
+            write_config_at(&path, &models, &extra, &labelled("CUI: Program A"), Some(helper())).unwrap();
+            let changed = fs::read_to_string(&path).unwrap();
+            assert_eq!(name(&changed).as_deref(), Some("CUI: Program A"));
+            write_config_at(&path, &models, &extra, &Target::default(), Some(helper())).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), plain, "{tag}: removed, byte for byte the file without one");
+
+            // Sign out with a label set removes the provider, name and all.
+            write_config_at(&path, &models, &extra, &labelled("CUI: Program A"), Some(helper())).unwrap();
+            remove_config_at(&path, &extra).unwrap();
+            let left = fs::read_to_string(&path).unwrap_or_default();
+            assert!(!left.contains("[model_providers.consus]") && !left.contains("Program A"), "{tag}: {left}");
+            let _ = fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn the_templates_provider_name_is_the_one_without_a_label() {
+        assert_eq!(template()["model_providers"]["consus"]["name"].as_str(), Some(crate::models::PROVIDER_NAME));
     }
 
     #[test]
