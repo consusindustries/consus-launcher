@@ -32,7 +32,7 @@ Changes here get the most questions, so say why in the pull request:
 - **App permissions:** `src-tauri/tauri.conf.json` and `src-tauri/capabilities/`.
 - **The workflows** in `.github/`.
 
-Add a test with your change where one fits; the existing tests sit at the bottom of each Rust file.
+Add a test with your change where one fits; the existing tests sit at the bottom of each Rust file. If a person or their IT would notice the change, add a release note in [`changes/`](changes/README.md). Leave the version alone; the release workflow sets it.
 
 ## Other ways to help
 
@@ -42,4 +42,4 @@ Add a test with your change where one fits; the existing tests sit at the bottom
 
 ## Releases
 
-Only Consus maintainers release. Installers are built and signed by the release workflow from a version tag, after a maintainer approves the run; see the README's "Releases and SBOM" section.
+Only Consus maintainers release. Installers are built by the release workflow when a change merges, and signed after a maintainer approves the release; see the README's "Releases and SBOM" section.

@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: "0 14 * * 1"
 
+# A new push to a pull request replaces its older run. Nothing else is cancelled.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -76,6 +81,9 @@ jobs:
 
       - name: Every dependency is pinned to an exact version
         run: node scripts/check-pins.mjs
+
+      - name: Every copy of the version agrees
+        run: node scripts/version.mjs check
 
       # A new dependency with a known vulnerability, moderate or worse.
       - name: Dependency review
